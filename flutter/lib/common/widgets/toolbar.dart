@@ -1308,7 +1308,9 @@ List<Widget> getVirtualDisplayMenuChildren(
                       clickCallBack?.call();
                     }
                   },
-            child: Text('${translate('Virtual display')} ${i + 1}'),
+            child: Text(i == 0
+                ? translate('Super screen')
+                : '${translate('Virtual display')} ${i + 1}'),
             ffi: ffi,
           )));
     }

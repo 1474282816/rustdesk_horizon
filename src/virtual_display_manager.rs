@@ -1,4 +1,4 @@
-use hbb_common::{bail, ResultType};
+use hbb_common::{bail, log, ResultType};
 use std::sync::Mutex;
 
 #[cfg(windows)]
@@ -29,6 +29,18 @@ const IDD_IMPL_RUSTDESK: &str = "rustdesk_idd";
 const IDD_IMPL_AMYUNI: &str = "amyuni_idd";
 #[cfg(windows)]
 const IDD_PLUG_OUT_ALL_INDEX: i32 = -1;
+
+#[cfg(windows)]
+lazy_static::lazy_static! {
+    // 运行期实际生效的实现：RustDesk IDD 安装/插屏失败时降级到 Amyuni
+    static ref ACTIVE_IDD: Mutex<Option<&'static str>> = Mutex::new(None);
+}
+
+/// 当前实际生效的虚拟屏实现（默认 RustDesk IDD，失败后可能是 Amyuni）。
+#[cfg(windows)]
+pub fn active_idd() -> &'static str {
+    ACTIVE_IDD.lock().unwrap().unwrap_or(IDD_IMPL)
+}
 
 lazy_static::lazy_static! {
     static ref CUSTOM_VD_RESOLUTION: Mutex<Option<(u32, u32)>> = Mutex::new(None);
@@ -209,12 +221,12 @@ impl VdController {
 
 #[cfg(windows)]
 pub fn is_amyuni_idd() -> bool {
-    IDD_IMPL == IDD_IMPL_AMYUNI
+    active_idd() == IDD_IMPL_AMYUNI
 }
 
 #[cfg(windows)]
 pub fn get_cur_device_string() -> &'static str {
-    match IDD_IMPL {
+    match active_idd() {
         IDD_IMPL_RUSTDESK => RUSTDESK_IDD_DEVICE_STRING,
         IDD_IMPL_AMYUNI => AMYUNI_IDD_DEVICE_STRING,
         _ => "",
@@ -318,8 +330,29 @@ pub fn plug_in_monitor(idx: u32, modes: Vec<MonitorMode>) -> ResultType<()> {
             })
             .collect();
         return match IDD_IMPL {
-            IDD_IMPL_RUSTDESK => rustdesk_idd::plug_in_index_modes(idx, vd_modes),
-            IDD_IMPL_AMYUNI => amyuni_idd::plug_in_monitor(),
+            IDD_IMPL_RUSTDESK => match rustdesk_idd::plug_in_index_modes(idx, vd_modes) {
+                Ok(()) => {
+                    *ACTIVE_IDD.lock().unwrap() = Some(IDD_IMPL_RUSTDESK);
+                    Ok(())
+                }
+                Err(e) => {
+                    // IDD 装不上或插屏失败时降级到 Amyuni：
+                    // 模式表固定，但至少还能出画面，不至于整条链路不可用
+                    log::warn!("rustdesk idd plug in failed: {}, fallback to amyuni", e);
+                    let ret = amyuni_idd::plug_in_monitor();
+                    if ret.is_ok() {
+                        *ACTIVE_IDD.lock().unwrap() = Some(IDD_IMPL_AMYUNI);
+                    }
+                    ret
+                }
+            },
+            IDD_IMPL_AMYUNI => {
+                let ret = amyuni_idd::plug_in_monitor();
+                if ret.is_ok() {
+                    *ACTIVE_IDD.lock().unwrap() = Some(IDD_IMPL_AMYUNI);
+                }
+                ret
+            }
             _ => bail!("Unsupported virtual display implementation."),
         };
     }
@@ -342,13 +375,17 @@ pub fn plug_in_monitor(idx: u32, modes: Vec<MonitorMode>) -> ResultType<()> {
 /// 用于在系统显示器列表里定位刚插上的那块虚拟屏。
 #[cfg(windows)]
 pub fn get_virtual_display_name(index: u32) -> Option<String> {
-    rustdesk_idd::get_display_name(index)
+    if active_idd() == IDD_IMPL_AMYUNI {
+        amyuni_idd::get_display_name(index)
+    } else {
+        rustdesk_idd::get_display_name(index)
+    }
 }
 
 pub fn plug_out_monitor(index: i32, force_all: bool, force_one: bool) -> ResultType<()> {
     #[cfg(windows)]
     {
-        return match IDD_IMPL {
+        return match active_idd() {
             IDD_IMPL_RUSTDESK => {
                 let indices = if index == IDD_PLUG_OUT_ALL_INDEX {
                     rustdesk_idd::get_virtual_displays()
@@ -1168,6 +1205,12 @@ pub mod amyuni_idd {
         windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING))
             .iter()
             .any(|s| windows::is_device_name(s, name))
+    }
+
+    /// 取最近插上的 Amyuni 虚拟屏设备名。
+    /// Amyuni 不跟踪索引，降级路径下只能取枚举列表里的最后一个。
+    pub fn get_display_name(_index: u32) -> Option<String> {
+        windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING)).pop()
     }
 }
 

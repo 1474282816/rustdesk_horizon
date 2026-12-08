@@ -319,6 +319,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Copied", "已复制"),
         ("Exit Fullscreen", "退出全屏"),
         ("Fullscreen", "全屏"),
+        ("Super screen", "超级屏"),
         ("Mobile Actions", "移动端操作"),
         ("Select Monitor", "选择监视器"),
         ("Control Actions", "控制操作"),
