@@ -3931,6 +3931,12 @@ impl Connection {
         }
         let Some(idx) = target else {
             log::warn!("super screen: virtual display {} lost after hiding physical", name);
+            // 已经隐藏了物理屏但没定位到虚拟屏：必须把物理屏放回来，
+            // 否则用户桌面会停在"只剩一块 0x0 屏"的状态。
+            if !self.super_screen_hidden.is_empty() {
+                let hidden = std::mem::take(&mut self.super_screen_hidden);
+                crate::platform::restore_hidden_displays(&hidden);
+            }
             self.refresh_video_display(None);
             return;
         };
