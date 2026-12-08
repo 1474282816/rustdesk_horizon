@@ -89,12 +89,23 @@ fn main() {
                 if idd::FALSE == idd::DeviceCreate(&mut h_dev) {
                     println!("create_device: {}", msg());
                 }
+                // VD_MODES_FIRST=1 时先写模式表再插屏
+                if std::env::var("VD_MODES_FIRST").is_ok() {
+                    let mut m = vec![idd::MonitorMode { width: w as idd::DWORD, height: h as idd::DWORD, sync: 60 }];
+                    println!("modes-first {} => {}", idx, idd::FALSE != idd::MonitorModesUpdate(idx, 1, m.as_mut_ptr()));
+                }
                 if idd::FALSE == idd::MonitorPlugIn(idx, edid, 20) {
                     println!("plug_in({}): FAIL {}", idx, msg());
                 } else {
                     println!("plug_in({}): ok", idx);
                 }
-                let mut modes = vec![idd::MonitorMode { width: w as idd::DWORD, height: h as idd::DWORD, sync: 60 }];
+                if std::env::var("VD_NO_MODES").is_ok() {
+                    println!("skip modes update");
+                    if !h_dev.is_null() { idd::DeviceClose(h_dev); }
+                    return;
+                }
+                let sync: u32 = std::env::var("VD_SYNC").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+                let mut modes = vec![idd::MonitorMode { width: w as idd::DWORD, height: h as idd::DWORD, sync: sync as idd::DWORD }];
                 // 额外塞一个 2560x1440 作为"低档"，看 EDID 首选模式是否限制上限
                 if std::env::var("VD_EXTRA_MODE").is_ok() {
                     modes.push(idd::MonitorMode { width: 2560, height: 1440, sync: 60 });
@@ -128,7 +139,13 @@ fn main() {
                 let mut h_dev: idd::HSWDEVICE = std::ptr::null_mut();
                 idd::DeviceCreate(&mut h_dev);
                 println!("plug_in => {}", idd::FALSE != idd::MonitorPlugIn(idx, 0, 20));
-                let mut modes = vec![idd::MonitorMode { width: w as idd::DWORD, height: h as idd::DWORD, sync: 60 }];
+                if std::env::var("VD_NO_MODES").is_ok() {
+                    println!("skip modes update");
+                    if !h_dev.is_null() { idd::DeviceClose(h_dev); }
+                    return;
+                }
+                let sync: u32 = std::env::var("VD_SYNC").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+                let mut modes = vec![idd::MonitorMode { width: w as idd::DWORD, height: h as idd::DWORD, sync: sync as idd::DWORD }];
                 println!("modes   => {}", idd::FALSE != idd::MonitorModesUpdate(idx, 1, modes.as_mut_ptr()));
 
                 let t0 = std::time::Instant::now();
@@ -167,6 +184,9 @@ fn main() {
     #[cfg(not(windows))]
     println!("windows only");
 }
+
+
+
 
 
 

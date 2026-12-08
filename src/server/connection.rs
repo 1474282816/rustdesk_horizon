@@ -256,6 +256,9 @@ pub struct Connection {
     // 超级屏：建屏前的显示拓扑快照，退出时整体回滚
     #[cfg(windows)]
     super_screen_topology: Option<crate::platform::DisplayTopologySnapshot>,
+    // 超级屏：被隐藏起来的物理屏，退出时逐个恢复
+    #[cfg(windows)]
+    super_screen_hidden: Vec<crate::platform::HiddenDisplay>,
     // by peer
     audio_sender: Option<MediaSender>,
     // audio by the remote peer/client
@@ -449,6 +452,8 @@ impl Connection {
             super_screen_prev_primary: None,
             #[cfg(windows)]
             super_screen_topology: None,
+            #[cfg(windows)]
+            super_screen_hidden: Vec::new(),
             disable_clipboard: false,
             disable_keyboard: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3808,6 +3813,10 @@ impl Connection {
                     }
                     Ok(Err(e)) => {
                         log::error!("Failed to plug out virtual display {}: {}", display, e);
+                        // 拔屏失败也要把物理屏恢复回来，否则用户屏幕会一直黑着
+                        #[cfg(windows)]
+                        self.restore_super_screen_layout();
+                        self.refresh_video_display(None);
                         self.send(make_msg(format!(
                             "Failed to plug out virtual displays: {}",
                             e
@@ -3894,8 +3903,34 @@ impl Connection {
             }
             hbb_common::tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let Some(idx) = target else {
+        if target.is_none() {
             log::warn!("super screen: virtual display {} not in display list", name);
+            self.refresh_video_display(None);
+            return;
+        }
+
+        // 只保留超级屏：把物理屏全部关掉（0x0 + 移出桌面）。
+        // 这样客户端显示菜单只剩 1 个，和 UU 的表现一致。
+        // 隐藏后桌面列表会重建，虚拟屏索引会从 1 变成 0，所以必须重新取索引。
+        if self.super_screen_hidden.is_empty() {
+            self.super_screen_hidden = crate::platform::hide_physical_displays(&name);
+            log::info!(
+                "super screen: hid {} physical display(s)",
+                self.super_screen_hidden.len()
+            );
+            target = None;
+            for _ in 0..30 {
+                if let Ok(displays) = display_service::try_get_displays() {
+                    if let Some(i) = displays.iter().position(|d| d.name() == name) {
+                        target = Some(i);
+                        break;
+                    }
+                }
+                hbb_common::tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let Some(idx) = target else {
+            log::warn!("super screen: virtual display {} lost after hiding physical", name);
             self.refresh_video_display(None);
             return;
         };
@@ -3919,6 +3954,18 @@ impl Connection {
     /// 超级屏退出：优先整体回滚显示拓扑，失败时至少把主屏还回去。
     #[cfg(windows)]
     fn restore_super_screen_layout(&mut self) {
+        // 先把被隐藏的物理屏放回来，再做拓扑回滚。
+        // 顺序不能反：物理屏是 0x0 状态时，SetDisplayConfig 回滚快照会失败。
+        if !self.super_screen_hidden.is_empty() {
+            let hidden = std::mem::take(&mut self.super_screen_hidden);
+            log::info!(
+                "super screen: restoring {} hidden physical display(s)",
+                hidden.len()
+            );
+            crate::platform::restore_hidden_displays(&hidden);
+            // 给系统一点时间把显示器重新挂上
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
         let mut restored = false;
         if let Some(snap) = self.super_screen_topology.take() {
             match crate::platform::restore_display_topology(&snap) {

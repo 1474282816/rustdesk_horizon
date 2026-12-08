@@ -181,6 +181,9 @@ pub fn is_privacy_mode_mag_supported() -> bool {
 }
 
 pub fn new() -> GenericService {
+    // 上一次可能是被强杀/崩溃退出的：如果超级屏把物理屏关掉了，这里先恢复回来
+    #[cfg(windows)]
+    crate::platform::recover_hidden_displays_on_startup();
     let svc = EmptyExtraFieldService::new(NAME.to_owned(), true);
     GenericService::run(&svc.clone(), run);
     svc.sp

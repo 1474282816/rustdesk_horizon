@@ -2694,6 +2694,308 @@ pub fn extend_desktop_to_all_displays() -> ResultType<()> {
     }
 }
 
+/// 超级屏：把除虚拟屏之外的所有物理屏"关掉"（设为 0x0 并移出桌面）。
+///
+/// 这是 UU 远程的做法，也是最省的：系统里只剩一块屏，客户端显示菜单就只有 1 个，
+/// 采集也不需要再关心 `x/y` 偏移。实现照抄 privacy mode 的 `disable_physical_displays`：
+/// `dmPelsWidth/Height = 0` + 位置挪到 (10000,10000) + `CDS_NORESET`，最后统一 commit。
+///
+/// 返回被关掉的显示器列表，退出超级屏时用 `restore_hidden_displays` 恢复。
+#[cfg(windows)]
+pub fn hide_physical_displays(keep_name: &str) -> Vec<HiddenDisplay> {
+    let mut hidden = Vec::new();
+    unsafe {
+        let mut i = 0u32;
+        loop {
+            let mut dd: DISPLAY_DEVICEW = std::mem::zeroed();
+            dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+            if EnumDisplayDevicesW(std::ptr::null(), i, &mut dd, 0) == 0 {
+                break;
+            }
+            i += 1;
+            if dd.StateFlags & DISPLAY_DEVICE_ACTIVE == 0
+                || dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER > 0
+            {
+                continue;
+            }
+            let mut dm: DEVMODEW = std::mem::zeroed();
+            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsExW(dd.DeviceName.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm, 0) == 0 {
+                continue;
+            }
+            let name_len = dd.DeviceName.iter().position(|&c| c == 0).unwrap_or(32);
+            let name = String::from_utf16_lossy(&dd.DeviceName[..name_len]);
+            if name == keep_name {
+                continue;
+            }
+            // 记下**当前** DEVMODE（不能读 ENUM_REGISTRY_SETTINGS：
+            // 上一次隐藏已经把 0x0 写进注册表，再读回来就是 0x0，恢复会失败）
+            let orig = dm;
+            let mut hide_dm = dm;
+            let pos = hide_dm.u1.s2_mut();
+            pos.dmPosition.x = 10000;
+            pos.dmPosition.y = 10000;
+            hide_dm.dmPelsWidth = 0;
+            hide_dm.dmPelsHeight = 0;
+            hide_dm.dmFields |= DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+            let rc = ChangeDisplaySettingsExW(
+                dd.DeviceName.as_ptr(),
+                &mut hide_dm,
+                NULL as _,
+                CDS_UPDATEREGISTRY | CDS_NORESET,
+                NULL,
+            );
+            if rc == DISP_CHANGE_SUCCESSFUL {
+                log::info!("super screen: hid physical display {}", name);
+                hidden.push(HiddenDisplay {
+                    name,
+                    dev_name: dd.DeviceName,
+                    original: orig,
+                });
+            } else {
+                log::warn!("super screen: hide {} failed, code {}", name, rc);
+            }
+        }
+        if !hidden.is_empty() {
+            // 统一提交
+            ChangeDisplaySettingsExW(
+                std::ptr::null(),
+                NULL as _,
+                NULL as _,
+                0,
+                NULL,
+            );
+            // 落盘，服务被强杀时下次启动能自动恢复
+            persist_hidden(&hidden);
+        }
+    }
+    hidden
+}
+
+/// 被超级屏隐藏的物理屏，保留恢复所需信息。
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct HiddenDisplay {
+    pub name: String,
+    dev_name: [u16; 32],
+    original: DEVMODEW,
+}
+
+/// 隐藏物理屏时把恢复信息落盘，服务被强杀后下次启动能自动恢复。
+#[cfg(windows)]
+fn hidden_persist_path() -> std::path::PathBuf {
+    let base = std::env::var("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("C:\\ProgramData"));
+    base.join("RustDesk").join("super_screen_hidden.txt")
+}
+
+#[cfg(windows)]
+fn persist_hidden(hidden: &[HiddenDisplay]) {
+    if hidden.is_empty() {
+        return;
+    }
+    let mut text = String::new();
+    for h in hidden {
+        // name + DEVMODEW 原始字节（base64 太重，用 hex 够用）
+        let dm_bytes: &[u8] = unsafe {
+            std::slice::from_raw_parts(
+                &h.original as *const DEVMODEW as *const u8,
+                std::mem::size_of::<DEVMODEW>(),
+            )
+        };
+        let hex: String = dm_bytes.iter().map(|b| format!("{:02x}", b)).collect();
+        let dev_hex: String = h.dev_name.iter().map(|c| format!("{:04x}", c)).collect();
+        text.push_str(&format!("{}\t{}\t{}\n", h.name, dev_hex, hex));
+    }
+    let path = hidden_persist_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    if let Err(e) = std::fs::write(&path, text) {
+        log::warn!("super screen: persist hidden displays failed: {}", e);
+    }
+}
+
+#[cfg(windows)]
+fn clear_persist() {
+    let path = hidden_persist_path();
+    if path.exists() {
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+/// 服务启动时调用：如果上次是被强杀/崩溃退出，这里把物理屏放回来。
+///
+/// 如果没有落盘文件但仍然存在 0x0 的显示器（老版本遗留），按该屏支持的最大模式恢复。
+#[cfg(windows)]
+pub fn recover_hidden_displays_on_startup() {
+    let path = hidden_persist_path();
+    if path.exists() {
+        log::warn!("super screen: found hidden-display record from a previous crash, restoring");
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let mut restored = 0;
+            for line in text.lines() {
+                let mut it = line.split('\t');
+                let (Some(name), Some(dev_hex), Some(dm_hex)) =
+                    (it.next(), it.next(), it.next())
+                else {
+                    continue;
+                };
+                if dev_hex.len() < 64 || dm_hex.len() < std::mem::size_of::<DEVMODEW>() * 2 {
+                    continue;
+                }
+                let mut dev_name = [0u16; 32];
+                for i in 0..32 {
+                    let s = &dev_hex[i * 4..i * 4 + 4];
+                    if let Ok(v) = u16::from_str_radix(s, 16) {
+                        dev_name[i] = v;
+                    }
+                }
+                let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
+                let dm_bytes: &mut [u8] = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        &mut dm as *mut DEVMODEW as *mut u8,
+                        std::mem::size_of::<DEVMODEW>(),
+                    )
+                };
+                let mut ok = true;
+                for (i, b) in dm_bytes.iter_mut().enumerate() {
+                    match u8::from_str_radix(&dm_hex[i * 2..i * 2 + 2], 16) {
+                        Ok(v) => *b = v,
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+                unsafe {
+                    let rc = ChangeDisplaySettingsExW(
+                        dev_name.as_ptr(),
+                        &mut dm,
+                        NULL as _,
+                        CDS_UPDATEREGISTRY | CDS_NORESET,
+                        NULL,
+                    );
+                    if rc == DISP_CHANGE_SUCCESSFUL {
+                        log::warn!("super screen: recovered physical display {}", name);
+                        restored += 1;
+                    }
+                }
+            }
+            if restored > 0 {
+                unsafe {
+                    ChangeDisplaySettingsExW(std::ptr::null(), NULL as _, NULL as _, 0, NULL);
+                }
+            }
+        }
+        clear_persist();
+        return;
+    }
+
+    // 没有落盘记录：兜底扫一遍 0x0 的显示器
+    let mut fixed = 0;
+    unsafe {
+        let mut i = 0u32;
+        loop {
+            let mut dd: DISPLAY_DEVICEW = std::mem::zeroed();
+            dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+            if EnumDisplayDevicesW(std::ptr::null(), i, &mut dd, 0) == 0 {
+                break;
+            }
+            i += 1;
+            if dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER > 0 {
+                continue;
+            }
+            let mut dm: DEVMODEW = std::mem::zeroed();
+            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsExW(dd.DeviceName.as_ptr(), ENUM_REGISTRY_SETTINGS, &mut dm, 0) == 0 {
+                continue;
+            }
+            if dm.dmPelsWidth != 0 && dm.dmPelsHeight != 0 {
+                continue;
+            }
+            // 找一个该屏支持的最大模式
+            let mut best: DEVMODEW = std::mem::zeroed();
+            let mut best_area = 0u32;
+            let mut m = 0u32;
+            loop {
+                let mut d: DEVMODEW = std::mem::zeroed();
+                d.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+                if EnumDisplaySettingsW(dd.DeviceName.as_ptr(), m, &mut d) == 0 {
+                    break;
+                }
+                let area = d.dmPelsWidth * d.dmPelsHeight;
+                if area > best_area {
+                    best_area = area;
+                    best = d;
+                }
+                m += 1;
+            }
+            if best_area == 0 {
+                continue;
+            }
+            best.u1.s2_mut().dmPosition.x = 0;
+            best.u1.s2_mut().dmPosition.y = 0;
+            best.dmFields |= DM_POSITION;
+            let rc = ChangeDisplaySettingsExW(
+                dd.DeviceName.as_ptr(),
+                &mut best,
+                NULL as _,
+                CDS_UPDATEREGISTRY | CDS_NORESET,
+                NULL,
+            );
+            if rc == DISP_CHANGE_SUCCESSFUL {
+                let l = dd.DeviceName.iter().position(|&c| c == 0).unwrap_or(32);
+                log::warn!(
+                    "super screen: recovered orphaned display {} ({}x{})",
+                    String::from_utf16_lossy(&dd.DeviceName[..l]),
+                    best.dmPelsWidth,
+                    best.dmPelsHeight
+                );
+                fixed += 1;
+            }
+        }
+        if fixed > 0 {
+            ChangeDisplaySettingsExW(std::ptr::null(), NULL as _, NULL as _, 0, NULL);
+        }
+    }
+}
+
+/// 恢复被 `hide_physical_displays` 关掉的物理屏。
+#[cfg(windows)]
+pub fn restore_hidden_displays(hidden: &[HiddenDisplay]) {
+    if hidden.is_empty() {
+        clear_persist();
+        return;
+    }
+    unsafe {
+        for h in hidden {
+            let mut dm = h.original;
+            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            dm.dmFields |= DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+            let rc = ChangeDisplaySettingsExW(
+                h.dev_name.as_ptr(),
+                &mut dm,
+                NULL as _,
+                CDS_UPDATEREGISTRY | CDS_NORESET,
+                NULL,
+            );
+            if rc == DISP_CHANGE_SUCCESSFUL {
+                log::info!("super screen: restored physical display {}", h.name);
+            } else {
+                log::warn!("super screen: restore {} failed, code {}", h.name, rc);
+            }
+        }
+        ChangeDisplaySettingsExW(std::ptr::null(), NULL as _, NULL as _, 0, NULL);
+    }
+    clear_persist();
+}
+
 /// 回滚到快照拓扑。1610（配置无效）时按 600/1200ms 重试。
 #[cfg(windows)]
 pub fn restore_display_topology(snap: &DisplayTopologySnapshot) -> ResultType<()> {

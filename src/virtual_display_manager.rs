@@ -30,15 +30,19 @@ const IDD_IMPL_AMYUNI: &str = "amyuni_idd";
 #[cfg(windows)]
 const IDD_PLUG_OUT_ALL_INDEX: i32 = -1;
 
-// RustDesk IDD 驱动的 EDID 冒充 Dell S2719DGF，原生最大模式就是 2560x1440。
-// 实测（Win11 26300）请求超过这个上限时：
+// RustDesk IDD 驱动原始 EDID 冒充 Dell S2719DGF（原生 2560x1440）。
+// 实测（Win11 26300）请求超过 EDID 上限时：
 //   - MonitorModesUpdate 返回成功，但显示器不会真正激活
 //   - SetDisplayConfig(SDC_TOPOLOGY_EXTEND) 返回 1610 (ERROR_BAD_CONFIGURATION)
-// 整个超级屏链路因此静默失败。所以这里按上限等比缩放，宁可分辨率小一点也要能用。
+// 整个超级屏链路因此静默失败。
+//
+// 我们的测试包里把驱动 EDID 的 DTD 改成了 3840x2160（见 SuperScreen-驱动说明.md），
+// 所以上限随之提到 4K。若拿到的是未打补丁的驱动，实际能用的上限还是 2560x1440，
+// 下面的 clamp 逻辑会兜底，不会让链路崩掉。
 #[cfg(windows)]
-pub const VD_MAX_WIDTH: u32 = 2560;
+pub const VD_MAX_WIDTH: u32 = 3840;
 #[cfg(windows)]
-pub const VD_MAX_HEIGHT: u32 = 1440;
+pub const VD_MAX_HEIGHT: u32 = 2160;
 
 /// 把请求分辨率等比缩到驱动支持的上限内（保持宽高比，偶数对齐）。
 #[cfg(windows)]
@@ -568,7 +572,7 @@ pub fn reset_all() -> ResultType<()> {
 #[cfg(windows)]
 pub mod rustdesk_idd {
     use super::windows;
-    use hbb_common::{allow_err, bail, lazy_static, log, ResultType};
+    use hbb_common::{bail, lazy_static, log, ResultType};
     use std::{
         collections::{HashMap, HashSet},
         sync::{Arc, Mutex},
@@ -792,10 +796,41 @@ pub mod rustdesk_idd {
                     if device_name.is_empty() {
                         // 插屏成功了但没在 3 秒内枚举到设备名：不要写入空串，
                         // 否则下次 toggle 会被 "contains_key" 判成已激活而永远不再重试。
-                        log::warn!(
-                            "virtual display {} plugged in but device name not found",
-                            idx
-                        );
+                        // 很可能是装在原始 EDID 驱动（上限 2560x1440）上，请求了更大分辨率。
+                        // 这里回退到 2560x1440 再试一次，保证老驱动也能出画面。
+                        let (w, h) = modes.first().map(|m| (m.width, m.height)).unwrap_or((0, 0));
+                        let mut retried = false;
+                        if w > 2560 || h > 1440 {
+                            log::warn!(
+                                "virtual display {} did not activate at {}x{}, retry at 2560x1440",
+                                idx,
+                                w,
+                                h
+                            );
+                            let fallback = vec![virtual_display::MonitorMode {
+                                width: 2560,
+                                height: 1440,
+                                sync: 60,
+                            }];
+                            if VirtualDisplayManager::plug_in_monitor(idx, fallback.as_slice()).is_ok() {
+                                let n = get_new_device_name(&device_names, 2560, 1440);
+                                if !n.is_empty() {
+                                    log::info!(
+                                        "virtual display {} -> {} (fallback 2560x1440)",
+                                        idx,
+                                        n
+                                    );
+                                    manager.peer_index_name.insert(idx, n);
+                                    retried = true;
+                                }
+                            }
+                        }
+                        if !retried {
+                            log::warn!(
+                                "virtual display {} plugged in but device name not found",
+                                idx
+                            );
+                        }
                     } else {
                         log::info!("virtual display {} -> {}", idx, device_name);
                         manager.peer_index_name.insert(idx, device_name);
@@ -860,13 +895,31 @@ pub mod rustdesk_idd {
 
     pub fn plug_out_peer_request(indices: &[u32]) -> ResultType<()> {
         let mut manager = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
+        let mut last_err: Option<hbb_common::anyhow::Error> = None;
         for idx in indices.iter() {
-            if manager.peer_index_name.contains_key(idx) {
-                allow_err!(virtual_display::plug_out_monitor(*idx));
-                manager.peer_index_name.remove(idx);
+            // 注意：不能只在 peer_index_name.contains_key 时才拔。
+            // 插屏成功但设备名没探测到时，peer_index_name 里就没有这个索引，
+            // 老代码会直接跳过 → 客户端取消勾选后屏还在，看起来"取消不掉"。
+            // 名字只用于定位采集源，拔屏本身按索引来，必须无条件执行。
+            if let Err(e) = virtual_display::plug_out_monitor(*idx) {
+                // 设备本来就不存在（比如已经随进程退出被回收）不算失败
+                let msg = e.to_string();
+                // 0x2   = 系统找不到指定的文件（设备已被回收）
+                // 0x103 = 没有更多可用数据（接口枚举为空）
+                if !msg.contains("not exists")
+                    && !msg.contains("0x103")
+                    && !msg.contains("0x2,")
+                {
+                    log::warn!("plug out monitor {} failed: {}", idx, msg);
+                    last_err = Some(e);
+                }
             }
+            manager.peer_index_name.remove(idx);
         }
-        Ok(())
+        match last_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     pub fn is_virtual_display(name: &str) -> bool {
