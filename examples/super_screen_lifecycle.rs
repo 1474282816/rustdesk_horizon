@@ -10,7 +10,12 @@ fn list(tag: &str) {
     }
 }
 
-fn main() {
+
+#[cfg(windows)]
+mod imp {
+use super::*;
+
+pub fn run() {
     list("before");
 
     let modes = vec![virtual_display_manager::MonitorMode { width: 2560, height: 1440, sync: 60 }];
@@ -46,3 +51,11 @@ fn main() {
     std::thread::sleep(std::time::Duration::from_secs(3));
     list("after restore");
 }
+
+}
+
+#[cfg(windows)]
+fn main() { imp::run() }
+
+#[cfg(not(windows))]
+fn main() { println!("windows only"); }

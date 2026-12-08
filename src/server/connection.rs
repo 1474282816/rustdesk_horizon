@@ -3913,7 +3913,18 @@ impl Connection {
         // 这样客户端显示菜单只剩 1 个，和 UU 的表现一致。
         // 隐藏后桌面列表会重建，虚拟屏索引会从 1 变成 0，所以必须重新取索引。
         if self.super_screen_hidden.is_empty() {
-            self.super_screen_hidden = crate::platform::hide_physical_displays(&name);
+            // ChangeDisplaySettingsEx 最多可能耗到 1 秒，放 blocking 池里，别卡住 tokio worker
+            let keep = name.clone();
+            self.super_screen_hidden =
+                match tokio::task::spawn_blocking(move || crate::platform::hide_physical_displays(&keep))
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        log::error!("super screen: hide physical displays task failed: {}", e);
+                        Vec::new()
+                    }
+                };
             log::info!(
                 "super screen: hid {} physical display(s)",
                 self.super_screen_hidden.len()

@@ -2842,14 +2842,20 @@ pub fn recover_hidden_displays_on_startup() {
                 else {
                     continue;
                 };
-                if dev_hex.len() < 64 || dm_hex.len() < std::mem::size_of::<DEVMODEW>() * 2 {
+                let mut dev_name = [0u16; 32];
+                // dev_name 是 [u16;32]，每个元素写成 4 个 hex 字符，共 128 字符；
+                // 只校验 64 的话，截断的文件会在下面按 i*4 切片时 panic，
+                // 而且 clear_persist 还没执行，下次启动会继续 panic。必须先卡长度。
+                if dev_hex.len() < 32 * 4 || dm_hex.len() < std::mem::size_of::<DEVMODEW>() * 2 {
                     continue;
                 }
-                let mut dev_name = [0u16; 32];
-                for i in 0..32 {
+                for (i, item) in dev_name.iter_mut().enumerate() {
                     let s = &dev_hex[i * 4..i * 4 + 4];
-                    if let Ok(v) = u16::from_str_radix(s, 16) {
-                        dev_name[i] = v;
+                    match u16::from_str_radix(s, 16) {
+                        Ok(v) => *item = v,
+                        Err(_) => {
+                            *item = 0;
+                        }
                     }
                 }
                 let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
@@ -2873,6 +2879,9 @@ pub fn recover_hidden_displays_on_startup() {
                     continue;
                 }
                 dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+                // 结构体是从磁盘原样恢复的，dmDriverExtra 必须清零：
+                // 不为 0 时系统会按它声明的长度继续往后读私有数据区，越界。
+                dm.dmDriverExtra = 0;
                 unsafe {
                     let rc = ChangeDisplaySettingsExW(
                         dev_name.as_ptr(),
@@ -2917,6 +2926,11 @@ pub fn recover_hidden_displays_on_startup() {
                 continue;
             }
             if dm.dmPelsWidth != 0 && dm.dmPelsHeight != 0 {
+                continue;
+            }
+            // 只认我们自己留下的痕迹：隐藏时位置固定写到 (10000,10000)。
+            // 用户主动在"显示设置"里断开的屏不会是这个坐标，别误伤。
+            if dm.u1.s2().dmPosition.x != 10000 || dm.u1.s2().dmPosition.y != 10000 {
                 continue;
             }
             // 找一个该屏支持的最大模式

@@ -45,7 +45,12 @@ fn active_displays() -> HashSet<String> {
     out
 }
 
-fn main() {
+
+#[cfg(windows)]
+mod imp {
+use super::*;
+
+pub fn run() {
     let w: u32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(2560);
     let h: u32 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(1440);
 
@@ -95,3 +100,11 @@ fn main() {
     }
 }
 
+
+}
+
+#[cfg(windows)]
+fn main() { imp::run() }
+
+#[cfg(not(windows))]
+fn main() { println!("windows only"); }

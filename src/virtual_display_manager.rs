@@ -953,6 +953,10 @@ pub mod rustdesk_idd {
     }
 
     fn change_resolution(index: u32, w: u32, h: u32) -> bool {
+        // 和插屏路径一样必须先夹到驱动 EDID 上限内：
+        // 客户端会话中改分辨率（change_display_resolution）也走这里，
+        // 不夹的话超过上限时 update_monitor_modes 会返回成功但屏不切，静默失败。
+        let (w, h) = super::clamp_to_driver_limit(w, h);
         let modes = [virtual_display::MonitorMode {
             width: w,
             height: h,
