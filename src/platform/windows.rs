@@ -52,6 +52,7 @@ use winapi::{
         securitybaseapi::{
             AllocateAndInitializeSid, DuplicateToken, EqualSid, FreeSid, GetTokenInformation,
         },
+        shellscalingapi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         shellapi::ShellExecuteW,
         sysinfoapi::{GetNativeSystemInfo, SYSTEM_INFO},
         winbase::*,
@@ -2564,6 +2565,281 @@ pub fn set_primary_display(name: &str) -> ResultType<()> {
             );
         }
         Ok(())
+    }
+}
+
+// ======================= 超级屏：显示拓扑与 DPI =======================
+
+/// 连接前的显示拓扑快照，退出超级屏时用于回滚。
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct DisplayTopologySnapshot {
+    paths: Vec<DISPLAYCONFIG_PATH_INFO>,
+    modes: Vec<DISPLAYCONFIG_MODE_INFO>,
+}
+
+// winapi 0.3.9 没有声明这几个 user32 导出，这里自己声明。
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn GetDisplayConfigBufferSizes(flags: u32, num_paths: *mut u32, num_modes: *mut u32) -> i32;
+    fn QueryDisplayConfig(
+        flags: u32,
+        num_paths: *mut u32,
+        paths: *mut DISPLAYCONFIG_PATH_INFO,
+        num_modes: *mut u32,
+        modes: *mut DISPLAYCONFIG_MODE_INFO,
+        current_topology_id: *mut u32,
+    ) -> i32;
+    fn SetDisplayConfig(
+        num_paths: u32,
+        paths: *const DISPLAYCONFIG_PATH_INFO,
+        num_modes: u32,
+        modes: *const DISPLAYCONFIG_MODE_INFO,
+        flags: u32,
+    ) -> i32;
+    fn DisplayConfigGetDeviceInfo(packet: *mut DISPLAYCONFIG_DEVICE_INFO_HEADER) -> i32;
+    fn DisplayConfigSetDeviceInfo(packet: *const DISPLAYCONFIG_DEVICE_INFO_HEADER) -> i32;
+}
+
+// 未公开的 DPI 档位查询/设置结构，类型值为 GET=-3 / SET=-4。
+#[cfg(windows)]
+#[repr(C)]
+struct DisplayConfigGetDpiScale {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    cur_scale_rel: i32,
+    cur_scale_min: u32,
+    cur_scale_max: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct DisplayConfigSetDpiScale {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    scale_rel: i32,
+}
+
+#[cfg(windows)]
+fn query_display_config() -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
+    unsafe {
+        for _ in 0..3 {
+            let mut num_paths: u32 = 0;
+            let mut num_modes: u32 = 0;
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut num_paths, &mut num_modes) != 0
+            {
+                return None;
+            }
+            let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
+                vec![std::mem::zeroed(); num_paths as usize];
+            let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
+                vec![std::mem::zeroed(); num_modes as usize];
+            let ret = QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut num_paths,
+                paths.as_mut_ptr(),
+                &mut num_modes,
+                modes.as_mut_ptr(),
+                std::ptr::null_mut(),
+            );
+            if ret == 0 {
+                paths.truncate(num_paths as usize);
+                modes.truncate(num_modes as usize);
+                return Some((paths, modes));
+            }
+            // ERROR_INSUFFICIENT_BUFFER：缓冲区在两次调用之间变大了，重试
+            if ret != 122 {
+                return None;
+            }
+        }
+        None
+    }
+}
+
+/// 保存当前（仅活动路径）的显示拓扑。
+#[cfg(windows)]
+pub fn snapshot_display_topology() -> Option<DisplayTopologySnapshot> {
+    query_display_config().map(|(paths, modes)| DisplayTopologySnapshot { paths, modes })
+}
+
+/// 回滚到快照拓扑。1610（配置无效）时按 600/1200ms 重试。
+#[cfg(windows)]
+pub fn restore_display_topology(snap: &DisplayTopologySnapshot) -> ResultType<()> {
+    unsafe {
+        let mut last = 0;
+        for attempt in 0..3u64 {
+            let ret = SetDisplayConfig(
+                snap.paths.len() as u32,
+                snap.paths.as_ptr(),
+                snap.modes.len() as u32,
+                snap.modes.as_ptr(),
+                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES,
+            );
+            if ret == 0 {
+                return Ok(());
+            }
+            last = ret;
+            std::thread::sleep(std::time::Duration::from_millis(600 * (attempt + 1)));
+        }
+        bail!("SetDisplayConfig restore failed, code {}", last);
+    }
+}
+
+#[cfg(windows)]
+fn wide_eq_nul(a: &[u16], b: &[u16]) -> bool {
+    let mut i = 0usize;
+    loop {
+        let ca = *a.get(i).unwrap_or(&0);
+        let cb = *b.get(i).unwrap_or(&0);
+        if ca != cb {
+            return false;
+        }
+        if ca == 0 {
+            return true;
+        }
+        i += 1;
+        if i > 256 {
+            return false;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn source_gdi_name(src: &DISPLAYCONFIG_PATH_SOURCE_INFO) -> Option<[u16; 32]> {
+    unsafe {
+        let mut info: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+        info.header._type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        info.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+        info.header.adapterId = src.adapterId;
+        info.header.id = src.id;
+        if DisplayConfigGetDeviceInfo(&mut info.header) == 0 {
+            Some(info.viewGdiDeviceName)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn find_target_for_display(name: &str) -> Option<DISPLAYCONFIG_PATH_TARGET_INFO> {
+    let (paths, _) = query_display_config()?;
+    let want: Vec<u16> = name.encode_utf16().collect();
+    for p in paths {
+        if let Some(gdi) = source_gdi_name(&p.sourceInfo) {
+            if wide_eq_nul(&gdi, &want) {
+                return Some(p.targetInfo);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+struct DpiProbe {
+    target: Vec<u16>,
+    dpi: u32,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn dpi_probe_proc(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rect: LPRECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let probe = &mut *(lparam as *mut DpiProbe);
+    let mut info: MONITORINFOEXW = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(
+        hmon,
+        &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+    ) != 0
+        && wide_eq_nul(&info.szDevice, &probe.target)
+    {
+        let (mut x, mut y) = (0u32, 0u32);
+        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut x, &mut y) == 0 {
+            probe.dpi = x;
+        }
+    }
+    1
+}
+
+#[cfg(windows)]
+fn monitor_dpi_percent(name: &str) -> Option<u32> {
+    let mut probe = DpiProbe {
+        target: name.encode_utf16().collect(),
+        dpi: 0,
+    };
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(dpi_probe_proc),
+            &mut probe as *mut DpiProbe as LPARAM,
+        );
+    }
+    if probe.dpi > 0 {
+        Some((probe.dpi * 100 / 96).max(100))
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn get_dpi_scale(target: &DISPLAYCONFIG_PATH_TARGET_INFO) -> Option<(i32, u32, u32)> {
+    unsafe {
+        let mut packet: DisplayConfigGetDpiScale = std::mem::zeroed();
+        packet.header._type = -3; // DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE
+        packet.header.size = std::mem::size_of::<DisplayConfigGetDpiScale>() as u32;
+        packet.header.adapterId = target.adapterId;
+        packet.header.id = target.id;
+        if DisplayConfigGetDeviceInfo(&mut packet.header) == 0 {
+            Some((packet.cur_scale_rel, packet.cur_scale_min, packet.cur_scale_max))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn set_dpi_scale(target: &DISPLAYCONFIG_PATH_TARGET_INFO, rel: i32) -> bool {
+    unsafe {
+        let mut packet: DisplayConfigSetDpiScale = std::mem::zeroed();
+        packet.header._type = -4; // DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE
+        packet.header.size = std::mem::size_of::<DisplayConfigSetDpiScale>() as u32;
+        packet.header.adapterId = target.adapterId;
+        packet.header.id = target.id;
+        packet.scale_rel = rel;
+        DisplayConfigSetDeviceInfo(&packet.header) == 0
+    }
+}
+
+/// 把指定显示器的缩放设成目标百分比。
+/// Windows 只提供“相对推荐值的档位”，这里先用当前 DPI 反推推荐值，再换算档位。
+#[cfg(windows)]
+pub fn set_display_dpi_percent(name: &str, percent: u32) -> ResultType<()> {
+    let target = find_target_for_display(name)
+        .ok_or_else(|| anyhow!("display '{}' not found in display config", name))?;
+    let (cur_rel, min, max) =
+        get_dpi_scale(&target).ok_or_else(|| anyhow!("get dpi scale failed"))?;
+    let cur_percent = monitor_dpi_percent(name).ok_or_else(|| anyhow!("get monitor dpi failed"))?
+        as i32;
+    // 每档 25%，推荐值 = 当前值 - 当前档位 * 25
+    let recommended = cur_percent - cur_rel * 25;
+    let steps = (((percent as i32 - recommended) as f64) / 25.0).round() as i32;
+    let steps = steps.clamp(min as i32, max as i32);
+    if set_dpi_scale(&target, steps) {
+        log::info!(
+            "DPI: set '{}' to {}% (steps={}, recommended={}%, range=[{},{}])",
+            name,
+            percent,
+            steps,
+            recommended,
+            min,
+            max
+        );
+        Ok(())
+    } else {
+        bail!("set dpi scale failed")
     }
 }
 

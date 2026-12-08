@@ -253,6 +253,9 @@ pub struct Connection {
     // 超级屏：建屏前的主屏设备名，退出时用来把主屏还回去
     #[cfg(windows)]
     super_screen_prev_primary: Option<String>,
+    // 超级屏：建屏前的显示拓扑快照，退出时整体回滚
+    #[cfg(windows)]
+    super_screen_topology: Option<crate::platform::DisplayTopologySnapshot>,
     // by peer
     audio_sender: Option<MediaSender>,
     // audio by the remote peer/client
@@ -444,6 +447,8 @@ impl Connection {
             vd_controller: virtual_display_manager::VdController::new(),
             #[cfg(windows)]
             super_screen_prev_primary: None,
+            #[cfg(windows)]
+            super_screen_topology: None,
             disable_clipboard: false,
             disable_keyboard: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3739,6 +3744,15 @@ impl Connection {
         match decision {
             VdDecision::Create { display, width, height } => {
                 log::info!("VD: creating display {} at {}x{}", display, width, height);
+                // 超级屏会改显示拓扑，建屏前先存一份快照，退出时整体回滚
+                #[cfg(windows)]
+                if self.super_screen_topology.is_none() {
+                    self.super_screen_topology = crate::platform::snapshot_display_topology();
+                    log::info!(
+                        "super screen: topology snapshot saved: {}",
+                        self.super_screen_topology.is_some()
+                    );
+                }
                 virtual_display_manager::set_custom_resolution(width, height);
                 let modes = vec![virtual_display_manager::MonitorMode {
                     width,
@@ -3783,9 +3797,9 @@ impl Connection {
                 .await;
                 match result {
                     Ok(Ok(())) => {
-                        // 超级屏退出：把主屏还给原来的显示器
+                        // 超级屏退出：回滚显示拓扑（失败时至少还回主屏）
                         #[cfg(windows)]
-                        self.restore_primary_after_super_screen();
+                        self.restore_super_screen_layout();
                         self.refresh_video_display(None);
                     }
                     Ok(Err(e)) => {
@@ -3856,6 +3870,12 @@ impl Connection {
             log::warn!("super screen: set primary failed: {}", e);
         }
 
+        // 按分辨率给一个合适的缩放，避免 3120x2080 下远端 UI 只有一半大
+        let dpi = Self::super_screen_dpi_percent(width);
+        if let Err(e) = crate::platform::set_display_dpi_percent(&name, dpi) {
+            log::warn!("super screen: set dpi {}% failed: {}", dpi, e);
+        }
+
         // 主屏切换后重新取一次显示器列表，保证 x/y 等几何信息是最新的
         let mut target = None;
         for _ in 0..50 {
@@ -3889,14 +3909,29 @@ impl Connection {
         );
     }
 
-    /// 超级屏退出后把主屏还给原来的显示器。
+    /// 超级屏退出：优先整体回滚显示拓扑，失败时至少把主屏还回去。
     #[cfg(windows)]
-    fn restore_primary_after_super_screen(&mut self) {
-        if let Some(name) = self.super_screen_prev_primary.take() {
+    fn restore_super_screen_layout(&mut self) {
+        let mut restored = false;
+        if let Some(snap) = self.super_screen_topology.take() {
+            match crate::platform::restore_display_topology(&snap) {
+                Ok(()) => restored = true,
+                Err(e) => log::warn!("super screen: restore topology failed: {}", e),
+            }
+        }
+        if restored {
+            self.super_screen_prev_primary = None;
+        } else if let Some(name) = self.super_screen_prev_primary.take() {
             if let Err(e) = crate::platform::set_primary_display(&name) {
                 log::warn!("super screen: restore primary failed: {}", e);
             }
         }
+    }
+
+    /// 按分辨率推一个缩放百分比：以 1600 逻辑像素宽为基准，按 25% 取整。
+    #[cfg(windows)]
+    fn super_screen_dpi_percent(width: u32) -> u32 {
+        (((width as f32 / 1600.0 * 100.0) / 25.0).round() as u32 * 25).clamp(100, 300)
     }
 
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
@@ -4415,9 +4450,9 @@ impl Connection {
                     log::warn!("Failed to plug out virtual display {} on close: {}", idx, e);
                 }
             }
-            // 超级屏：连接结束时把主屏还给原来的显示器
+            // 超级屏：连接结束时回滚显示拓扑
             #[cfg(windows)]
-            self.restore_primary_after_super_screen();
+            self.restore_super_screen_layout();
         }
     }
 
@@ -5408,7 +5443,7 @@ impl Drop for Connection {
                 }
             }
             #[cfg(windows)]
-            self.restore_primary_after_super_screen();
+            self.restore_super_screen_layout();
         }
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]

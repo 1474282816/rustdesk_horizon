@@ -61,6 +61,15 @@ void _setVdResolution(String peerId, String resolution) {
 /// 拿不到时返回空串，服务端会退回默认 1920x1080。
 String clientPrimaryResolution() {
   try {
+    // 优先取当前窗口所在显示器（多屏时窗口在副屏也能对上）
+    final viewDisplay = ui.PlatformDispatcher.instance.implicitView?.display;
+    if (viewDisplay != null) {
+      final w = viewDisplay.size.width.round();
+      final h = viewDisplay.size.height.round();
+      if (w > 0 && h > 0) return '${w}x$h';
+    }
+  } catch (_) {}
+  try {
     final displays = ui.PlatformDispatcher.instance.displays;
     if (displays.isNotEmpty) {
       final size = displays.first.size;
