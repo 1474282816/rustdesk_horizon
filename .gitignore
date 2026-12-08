@@ -69,3 +69,5 @@ search_logs.ps1
 diag_test.bat
 # Analysis docs
 fulldesk-evdi-analysis.md
+
+cargo-check.log

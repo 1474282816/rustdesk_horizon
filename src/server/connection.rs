@@ -3916,7 +3916,26 @@ impl Connection {
         if let Some(snap) = self.super_screen_topology.take() {
             match crate::platform::restore_display_topology(&snap) {
                 Ok(()) => restored = true,
-                Err(e) => log::warn!("super screen: restore topology failed: {}", e),
+                Err(e) => {
+                    log::warn!("super screen: restore topology failed: {}", e);
+                    // 看门狗：设备刚移除时 SetDisplayConfig 可能连续失败，
+                    // 延迟重试，避免用户屏停在虚拟屏的布局上
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let snap = snap.clone();
+                        handle.spawn(async move {
+                            for _ in 0..3 {
+                                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                if crate::platform::restore_display_topology(&snap).is_ok() {
+                                    log::info!(
+                                        "super screen: topology restore watchdog succeeded"
+                                    );
+                                    return;
+                                }
+                            }
+                            log::error!("super screen: topology restore watchdog gave up");
+                        });
+                    }
+                }
             }
         }
         if restored {
