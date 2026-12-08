@@ -71,3 +71,5 @@ diag_test.bat
 fulldesk-evdi-analysis.md
 
 cargo-check.log
+cargo-build.log
+cargo-test.log
