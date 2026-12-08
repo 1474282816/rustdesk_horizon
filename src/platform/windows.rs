@@ -2792,11 +2792,19 @@ pub fn set_display_dpi_percent(name: &str, percent: u32) -> ResultType<()> {
     }
     let rel = (idx - min_steps).clamp(min_rel, max_rel);
     if set_dpi_scale(&source, rel) {
+        // 回读一次，日志里记录真正生效的档位
+        let applied = get_dpi_scale(&source)
+            .map(|(m, c, _)| {
+                let steps = (m as i64).unsigned_abs() as i32 + c;
+                DPI_VALS.get(steps.max(0) as usize).copied().unwrap_or(0)
+            })
+            .unwrap_or(0);
         log::info!(
-            "DPI: set '{}' to {}% (rel={}, recommended={}%, range=[{},{}])",
+            "DPI: set '{}' to {}% (rel={}, applied={}%, recommended={}%, range=[{},{}])",
             name,
             percent,
             rel,
+            applied,
             DPI_VALS.get(min_steps as usize).copied().unwrap_or(0),
             min_rel,
             max_rel
