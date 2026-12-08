@@ -52,7 +52,6 @@ use winapi::{
         securitybaseapi::{
             AllocateAndInitializeSid, DuplicateToken, EqualSid, FreeSid, GetTokenInformation,
         },
-        shellscalingapi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         shellapi::ShellExecuteW,
         sysinfoapi::{GetNativeSystemInfo, SYSTEM_INFO},
         winbase::*,
@@ -2547,8 +2546,9 @@ pub fn set_primary_display(name: &str) -> ResultType<()> {
             );
         }
         // CDS_SET_PRIMARY 要求目标设备的 dmPosition 为 (0,0)
-        dm.dmPosition.x = 0;
-        dm.dmPosition.y = 0;
+        let pos = dm.u1.s2_mut();
+        pos.dmPosition.x = 0;
+        pos.dmPosition.y = 0;
         dm.dmFields |= DM_POSITION;
         let res = ChangeDisplaySettingsExW(
             device_name.as_ptr(),
@@ -2607,9 +2607,9 @@ extern "system" {
 #[repr(C)]
 struct DisplayConfigGetDpiScale {
     header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    min_scale_rel: i32,
     cur_scale_rel: i32,
-    cur_scale_min: u32,
-    cur_scale_max: u32,
+    max_scale_rel: i32,
 }
 
 #[cfg(windows)]
@@ -2720,80 +2720,39 @@ fn source_gdi_name(src: &DISPLAYCONFIG_PATH_SOURCE_INFO) -> Option<[u16; 32]> {
 }
 
 #[cfg(windows)]
-fn find_target_for_display(name: &str) -> Option<DISPLAYCONFIG_PATH_TARGET_INFO> {
+fn find_source_for_display(name: &str) -> Option<DISPLAYCONFIG_PATH_SOURCE_INFO> {
     let (paths, _) = query_display_config()?;
     let want: Vec<u16> = name.encode_utf16().collect();
     for p in paths {
         if let Some(gdi) = source_gdi_name(&p.sourceInfo) {
             if wide_eq_nul(&gdi, &want) {
-                return Some(p.targetInfo);
+                return Some(p.sourceInfo);
             }
         }
     }
     None
 }
 
+// Windows 允许的缩放档位（公开文档之外，实测自系统设置面板）
 #[cfg(windows)]
-struct DpiProbe {
-    target: Vec<u16>,
-    dpi: u32,
-}
+const DPI_VALS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
 
+/// 读取 source 的缩放档位：返回 (min_rel, cur_rel, max_rel)，均相对推荐值。
+/// 注意 DPI 缩放是 source 的属性，不是 target 的。
 #[cfg(windows)]
-unsafe extern "system" fn dpi_probe_proc(
-    hmon: HMONITOR,
-    _hdc: HDC,
-    _rect: LPRECT,
-    lparam: LPARAM,
-) -> BOOL {
-    let probe = &mut *(lparam as *mut DpiProbe);
-    let mut info: MONITORINFOEXW = std::mem::zeroed();
-    info.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    if GetMonitorInfoW(
-        hmon,
-        &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
-    ) != 0
-        && wide_eq_nul(&info.szDevice, &probe.target)
-    {
-        let (mut x, mut y) = (0u32, 0u32);
-        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut x, &mut y) == 0 {
-            probe.dpi = x;
-        }
-    }
-    1
-}
-
-#[cfg(windows)]
-fn monitor_dpi_percent(name: &str) -> Option<u32> {
-    let mut probe = DpiProbe {
-        target: name.encode_utf16().collect(),
-        dpi: 0,
-    };
-    unsafe {
-        EnumDisplayMonitors(
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            Some(dpi_probe_proc),
-            &mut probe as *mut DpiProbe as LPARAM,
-        );
-    }
-    if probe.dpi > 0 {
-        Some((probe.dpi * 100 / 96).max(100))
-    } else {
-        None
-    }
-}
-
-#[cfg(windows)]
-fn get_dpi_scale(target: &DISPLAYCONFIG_PATH_TARGET_INFO) -> Option<(i32, u32, u32)> {
+fn get_dpi_scale(source: &DISPLAYCONFIG_PATH_SOURCE_INFO) -> Option<(i32, i32, i32)> {
     unsafe {
         let mut packet: DisplayConfigGetDpiScale = std::mem::zeroed();
-        packet.header._type = -3; // DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE
+        packet.header._type = (-3i32) as u32; // DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE
         packet.header.size = std::mem::size_of::<DisplayConfigGetDpiScale>() as u32;
-        packet.header.adapterId = target.adapterId;
-        packet.header.id = target.id;
+        packet.header.adapterId = source.adapterId;
+        packet.header.id = source.id;
         if DisplayConfigGetDeviceInfo(&mut packet.header) == 0 {
-            Some((packet.cur_scale_rel, packet.cur_scale_min, packet.cur_scale_max))
+            Some((
+                packet.min_scale_rel,
+                packet.cur_scale_rel,
+                packet.max_scale_rel,
+            ))
         } else {
             None
         }
@@ -2801,41 +2760,46 @@ fn get_dpi_scale(target: &DISPLAYCONFIG_PATH_TARGET_INFO) -> Option<(i32, u32, u
 }
 
 #[cfg(windows)]
-fn set_dpi_scale(target: &DISPLAYCONFIG_PATH_TARGET_INFO, rel: i32) -> bool {
+fn set_dpi_scale(source: &DISPLAYCONFIG_PATH_SOURCE_INFO, rel: i32) -> bool {
     unsafe {
         let mut packet: DisplayConfigSetDpiScale = std::mem::zeroed();
-        packet.header._type = -4; // DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE
+        packet.header._type = (-4i32) as u32; // DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE
         packet.header.size = std::mem::size_of::<DisplayConfigSetDpiScale>() as u32;
-        packet.header.adapterId = target.adapterId;
-        packet.header.id = target.id;
+        packet.header.adapterId = source.adapterId;
+        packet.header.id = source.id;
         packet.scale_rel = rel;
         DisplayConfigSetDeviceInfo(&packet.header) == 0
     }
 }
 
-/// 把指定显示器的缩放设成目标百分比。
-/// Windows 只提供“相对推荐值的档位”，这里先用当前 DPI 反推推荐值，再换算档位。
+/// 把指定显示器的缩放设成目标百分比（按系统档位表取最近值）。
 #[cfg(windows)]
 pub fn set_display_dpi_percent(name: &str, percent: u32) -> ResultType<()> {
-    let target = find_target_for_display(name)
+    let source = find_source_for_display(name)
         .ok_or_else(|| anyhow!("display '{}' not found in display config", name))?;
-    let (cur_rel, min, max) =
-        get_dpi_scale(&target).ok_or_else(|| anyhow!("get dpi scale failed"))?;
-    let cur_percent = monitor_dpi_percent(name).ok_or_else(|| anyhow!("get monitor dpi failed"))?
-        as i32;
-    // 每档 25%，推荐值 = 当前值 - 当前档位 * 25
-    let recommended = cur_percent - cur_rel * 25;
-    let steps = (((percent as i32 - recommended) as f64) / 25.0).round() as i32;
-    let steps = steps.clamp(min as i32, max as i32);
-    if set_dpi_scale(&target, steps) {
+    let (min_rel, _cur_rel, max_rel) =
+        get_dpi_scale(&source).ok_or_else(|| anyhow!("get dpi scale failed"))?;
+    // 推荐值往下有 min_steps 档，档位索引 = min_steps + rel
+    let min_steps = (min_rel as i64).unsigned_abs() as i32;
+    let mut idx = 0i32;
+    let mut best = i32::MAX;
+    for (i, v) in DPI_VALS.iter().enumerate() {
+        let diff = (*v as i32 - percent as i32).abs();
+        if diff < best {
+            best = diff;
+            idx = i as i32;
+        }
+    }
+    let rel = (idx - min_steps).clamp(min_rel, max_rel);
+    if set_dpi_scale(&source, rel) {
         log::info!(
-            "DPI: set '{}' to {}% (steps={}, recommended={}%, range=[{},{}])",
+            "DPI: set '{}' to {}% (rel={}, recommended={}%, range=[{},{}])",
             name,
             percent,
-            steps,
-            recommended,
-            min,
-            max
+            rel,
+            DPI_VALS.get(min_steps as usize).copied().unwrap_or(0),
+            min_rel,
+            max_rel
         );
         Ok(())
     } else {
