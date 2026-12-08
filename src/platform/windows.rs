@@ -2531,6 +2531,42 @@ pub(super) fn change_resolution_directly(
     }
 }
 
+/// 把指定显示器设为主屏。
+/// 超级屏建好后需要让新开的程序落到这块虚拟屏上，否则用户看到的还是物理屏。
+pub fn set_primary_display(name: &str) -> ResultType<()> {
+    let device_name = str_to_device_name(name);
+    unsafe {
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        if EnumDisplaySettingsW(device_name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) == 0 {
+            bail!(
+                "EnumDisplaySettingsW failed for {}, error {}",
+                name,
+                io::Error::last_os_error()
+            );
+        }
+        // CDS_SET_PRIMARY 要求目标设备的 dmPosition 为 (0,0)
+        dm.dmPosition.x = 0;
+        dm.dmPosition.y = 0;
+        dm.dmFields |= DM_POSITION;
+        let res = ChangeDisplaySettingsExW(
+            device_name.as_ptr(),
+            &mut dm,
+            NULL as _,
+            CDS_SET_PRIMARY | CDS_UPDATEREGISTRY,
+            NULL,
+        );
+        if res != DISP_CHANGE_SUCCESSFUL {
+            bail!(
+                "set primary display failed, res={}, error {}",
+                res,
+                io::Error::last_os_error()
+            );
+        }
+        Ok(())
+    }
+}
+
 pub fn user_accessible_folder() -> ResultType<PathBuf> {
     let disk = std::env::var("SystemDrive").unwrap_or("C:".to_string());
     let dir1 = PathBuf::from(format!("{}\\ProgramData", disk));

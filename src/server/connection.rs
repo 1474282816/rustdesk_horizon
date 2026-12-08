@@ -250,6 +250,9 @@ pub struct Connection {
     enable_file_transfer: bool,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     vd_controller: virtual_display_manager::VdController,
+    // 超级屏：建屏前的主屏设备名，退出时用来把主屏还回去
+    #[cfg(windows)]
+    super_screen_prev_primary: Option<String>,
     // by peer
     audio_sender: Option<MediaSender>,
     // audio by the remote peer/client
@@ -439,6 +442,8 @@ impl Connection {
             enable_file_transfer: false,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             vd_controller: virtual_display_manager::VdController::new(),
+            #[cfg(windows)]
+            super_screen_prev_primary: None,
             disable_clipboard: false,
             disable_keyboard: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3746,6 +3751,10 @@ impl Connection {
                 .await;
                 match result {
                     Ok(Ok(())) => {
+                        // 超级屏：建屏成功后自动把采集切到新屏，而不是只刷新显示列表
+                        #[cfg(windows)]
+                        self.activate_super_screen(display, width, height).await;
+                        #[cfg(not(windows))]
                         self.refresh_video_display(None);
                     }
                     Ok(Err(e)) => {
@@ -3774,6 +3783,9 @@ impl Connection {
                 .await;
                 match result {
                     Ok(Ok(())) => {
+                        // 超级屏退出：把主屏还给原来的显示器
+                        #[cfg(windows)]
+                        self.restore_primary_after_super_screen();
                         self.refresh_video_display(None);
                     }
                     Ok(Err(e)) => {
@@ -3798,6 +3810,95 @@ impl Connection {
         }
     }
 
+    /// 超级屏：建屏成功后自动切到新屏、设为主屏，并通知客户端切流。
+    #[cfg(windows)]
+    async fn activate_super_screen(&mut self, vd_index: i32, width: u32, height: u32) {
+        use std::time::Duration;
+
+        // IddCx 建屏是异步的：先等设备名出现
+        let mut name = String::new();
+        for _ in 0..40 {
+            if let Some(n) = virtual_display_manager::get_virtual_display_name(vd_index as u32) {
+                if !n.is_empty() {
+                    name = n;
+                    break;
+                }
+            }
+            hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if name.is_empty() {
+            log::warn!("super screen: virtual display {} name not found", vd_index);
+            self.refresh_video_display(None);
+            return;
+        }
+
+        // 驱动里已经写入了目标模式，这里把它真正应用成桌面分辨率
+        if let Err(e) =
+            crate::platform::change_resolution(&name, width as usize, height as usize)
+        {
+            log::warn!("super screen: apply mode {}x{} failed: {}", width, height, e);
+        }
+
+        // 记住原主屏，退出时恢复
+        if self.super_screen_prev_primary.is_none() {
+            if let Ok(displays) = display_service::try_get_displays() {
+                if let Some(d) = displays
+                    .iter()
+                    .find(|d| d.is_primary() && d.name() != name)
+                {
+                    self.super_screen_prev_primary = Some(d.name());
+                }
+            }
+        }
+
+        // 让新屏接管桌面，新开的程序才会落到超级屏上
+        if let Err(e) = crate::platform::set_primary_display(&name) {
+            log::warn!("super screen: set primary failed: {}", e);
+        }
+
+        // 主屏切换后重新取一次显示器列表，保证 x/y 等几何信息是最新的
+        let mut target = None;
+        for _ in 0..50 {
+            if let Ok(displays) = display_service::try_get_displays() {
+                if let Some(idx) = displays.iter().position(|d| d.name() == name) {
+                    target = Some(idx);
+                    break;
+                }
+            }
+            hbb_common::tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let Some(idx) = target else {
+            log::warn!("super screen: virtual display {} not in display list", name);
+            self.refresh_video_display(None);
+            return;
+        };
+
+        if let Some(server) = self.server.upgrade() {
+            self.switch_display_to(idx, server);
+        }
+        self.refresh_video_display(Some(idx));
+        if let Some(msg) = video_service::make_display_changed_msg(idx, None, self.video_source()) {
+            self.send(msg).await;
+        }
+        log::info!(
+            "super screen: activated display {} ({}x{}) name={}",
+            idx,
+            width,
+            height,
+            name
+        );
+    }
+
+    /// 超级屏退出后把主屏还给原来的显示器。
+    #[cfg(windows)]
+    fn restore_primary_after_super_screen(&mut self) {
+        if let Some(name) = self.super_screen_prev_primary.take() {
+            if let Err(e) = crate::platform::set_primary_display(&name) {
+                log::warn!("super screen: restore primary failed: {}", e);
+            }
+        }
+    }
+
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
         if t.on {
             self.turn_on_privacy(t.impl_key).await;
@@ -3814,13 +3915,27 @@ impl Connection {
                 if let Some(display) = displays.get(display_idx) {
                     let name = display.name();
                     #[cfg(windows)]
-                    if let Some(_ok) =
+                    if let Some(ok) =
                         virtual_display_manager::rustdesk_idd::change_resolution_if_is_virtual_display(
                             &name,
                             r.width as _,
                             r.height as _,
                         )
                     {
+                        // 只更新驱动的模式表不会切换桌面分辨率，需要显式应用一次
+                        if ok {
+                            if let Err(e) =
+                                crate::platform::change_resolution(&name, r.width as _, r.height as _)
+                            {
+                                log::error!(
+                                    "super screen: apply resolution '{}' to ({},{}) failed: {}",
+                                    &name,
+                                    r.width,
+                                    r.height,
+                                    e
+                                );
+                            }
+                        }
                         return;
                     }
                     #[allow(unused_mut)]
@@ -4300,6 +4415,9 @@ impl Connection {
                     log::warn!("Failed to plug out virtual display {} on close: {}", idx, e);
                 }
             }
+            // 超级屏：连接结束时把主屏还给原来的显示器
+            #[cfg(windows)]
+            self.restore_primary_after_super_screen();
         }
     }
 
@@ -5289,6 +5407,8 @@ impl Drop for Connection {
                     log::warn!("Drop: Failed to plug out virtual display {}: {}", idx, e);
                 }
             }
+            #[cfg(windows)]
+            self.restore_primary_after_super_screen();
         }
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]

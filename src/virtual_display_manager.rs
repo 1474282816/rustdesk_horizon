@@ -19,8 +19,10 @@ pub const RUSTDESK_IDD_DEVICE_STRING: &'static str = "RustDeskIddDriver Device\0
 #[cfg(windows)]
 pub const AMYUNI_IDD_DEVICE_STRING: &'static str = "USB Mobile Monitor Virtual Display\0";
 
+// 超级屏需要运行期任意分辨率（如 3120x2080）和模式热更新，
+// Amyuni usbmmidd 的模式表是固定的，无法满足；默认改走 RustDesk IDD。
 #[cfg(windows)]
-const IDD_IMPL: &str = IDD_IMPL_AMYUNI;
+const IDD_IMPL: &str = IDD_IMPL_RUSTDESK;
 #[cfg(windows)]
 const IDD_IMPL_RUSTDESK: &str = "rustdesk_idd";
 #[cfg(windows)]
@@ -336,6 +338,13 @@ pub fn plug_in_monitor(idx: u32, modes: Vec<MonitorMode>) -> ResultType<()> {
     }
 }
 
+/// 取某个虚拟显示器索引对应的设备名（例如 `\\.\DISPLAY12`），
+/// 用于在系统显示器列表里定位刚插上的那块虚拟屏。
+#[cfg(windows)]
+pub fn get_virtual_display_name(index: u32) -> Option<String> {
+    rustdesk_idd::get_display_name(index)
+}
+
 pub fn plug_out_monitor(index: i32, force_all: bool, force_one: bool) -> ResultType<()> {
     #[cfg(windows)]
     {
@@ -595,6 +604,16 @@ pub mod rustdesk_idd {
             .keys()
             .cloned()
             .collect()
+    }
+
+    /// 返回虚拟显示器索引对应的设备名；未插屏或尚未探测到名字时返回 None。
+    pub fn get_display_name(index: u32) -> Option<String> {
+        VIRTUAL_DISPLAY_MANAGER
+            .lock()
+            .unwrap()
+            .peer_index_name
+            .get(&index)
+            .cloned()
     }
 
     pub fn plug_in_index_modes(

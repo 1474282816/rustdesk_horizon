@@ -56,6 +56,28 @@ void _setVdResolution(String peerId, String resolution) {
   _vdSelectedResolution[peerId] = resolution;
 }
 
+/// 取客户端主显示器的物理像素分辨率（不受系统缩放影响）。
+/// 超级屏要的是 1:1 超采样，所以不能用逻辑分辨率；
+/// 拿不到时返回空串，服务端会退回默认 1920x1080。
+String clientPrimaryResolution() {
+  try {
+    final displays = ui.PlatformDispatcher.instance.displays;
+    if (displays.isNotEmpty) {
+      final size = displays.first.size;
+      final w = size.width.round();
+      final h = size.height.round();
+      if (w > 0 && h > 0) return '${w}x$h';
+    }
+  } catch (_) {}
+  try {
+    final size = ui.PlatformDispatcher.instance.views.first.physicalSize;
+    final w = size.width.round();
+    final h = size.height.round();
+    if (w > 0 && h > 0) return '${w}x$h';
+  } catch (_) {}
+  return '';
+}
+
 // ── Resolution picker widget ────────────────────────────────────────────────
 
 Widget _buildVdResolutionPicker({
@@ -1143,13 +1165,17 @@ Future<void> toggleVirtualDisplayWithResolution({
     } else {
       debugPrint("VD: WARNING physicalSize is zero, skipping #vd_res");
     }
-  } else if (on && peerId != null) {
-    // Desktop: send resolution from picker if not "auto"
-    final selectedRes = _getVdResolution(peerId);
-    if (selectedRes != kVdResolutionAuto) {
-      debugPrint("VD: sending #vd_res $selectedRes (from picker)");
-      bind.sessionSendChat(
-          sessionId: sessionId, text: "#vd_res $selectedRes");
+  } else if (on) {
+    // 桌面端：Auto 时取本机主屏物理分辨率，实现"跟随本机"的超级屏
+    final selectedRes =
+        peerId == null ? kVdResolutionAuto : _getVdResolution(peerId);
+    final res = selectedRes == kVdResolutionAuto
+        ? clientPrimaryResolution()
+        : selectedRes;
+    if (res.isNotEmpty) {
+      debugPrint(
+          "VD: sending #vd_res $res (auto=${selectedRes == kVdResolutionAuto})");
+      bind.sessionSendChat(sessionId: sessionId, text: "#vd_res $res");
       await Future.delayed(const Duration(milliseconds: 500));
     }
   }
