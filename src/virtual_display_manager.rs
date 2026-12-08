@@ -30,6 +30,33 @@ const IDD_IMPL_AMYUNI: &str = "amyuni_idd";
 #[cfg(windows)]
 const IDD_PLUG_OUT_ALL_INDEX: i32 = -1;
 
+// RustDesk IDD 驱动的 EDID 冒充 Dell S2719DGF，原生最大模式就是 2560x1440。
+// 实测（Win11 26300）请求超过这个上限时：
+//   - MonitorModesUpdate 返回成功，但显示器不会真正激活
+//   - SetDisplayConfig(SDC_TOPOLOGY_EXTEND) 返回 1610 (ERROR_BAD_CONFIGURATION)
+// 整个超级屏链路因此静默失败。所以这里按上限等比缩放，宁可分辨率小一点也要能用。
+#[cfg(windows)]
+pub const VD_MAX_WIDTH: u32 = 2560;
+#[cfg(windows)]
+pub const VD_MAX_HEIGHT: u32 = 1440;
+
+/// 把请求分辨率等比缩到驱动支持的上限内（保持宽高比，偶数对齐）。
+#[cfg(windows)]
+pub fn clamp_to_driver_limit(w: u32, h: u32) -> (u32, u32) {
+    if w == 0 || h == 0 {
+        return (VD_MAX_WIDTH, VD_MAX_HEIGHT);
+    }
+    if w <= VD_MAX_WIDTH && h <= VD_MAX_HEIGHT {
+        return (w, h);
+    }
+    let sw = VD_MAX_WIDTH as f64 / w as f64;
+    let sh = VD_MAX_HEIGHT as f64 / h as f64;
+    let s = sw.min(sh);
+    let nw = ((w as f64 * s).floor() as u32).max(640) & !1;
+    let nh = ((h as f64 * s).floor() as u32).max(480) & !1;
+    (nw, nh)
+}
+
 #[cfg(windows)]
 lazy_static::lazy_static! {
     // 运行期实际生效的实现：RustDesk IDD 安装/插屏失败时降级到 Amyuni
@@ -321,6 +348,28 @@ pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
 pub fn plug_in_monitor(idx: u32, modes: Vec<MonitorMode>) -> ResultType<()> {
     #[cfg(windows)]
     {
+        // 先按驱动 EDID 上限（2560x1440）等比缩放，
+        // 否则超过上限时插屏不报错但屏不激活、扩展桌面返回 1610，整条链路静默失败。
+        let modes: Vec<MonitorMode> = modes
+            .into_iter()
+            .map(|m| {
+                let (w, h) = clamp_to_driver_limit(m.width, m.height);
+                if w != m.width || h != m.height {
+                    log::info!(
+                        "virtual display resolution {}x{} exceeds driver limit, clamped to {}x{}",
+                        m.width,
+                        m.height,
+                        w,
+                        h
+                    );
+                }
+                MonitorMode {
+                    width: w,
+                    height: h,
+                    sync: m.sync,
+                }
+            })
+            .collect();
         let vd_modes: Vec<virtual_display::MonitorMode> = modes
             .into_iter()
             .map(|m| virtual_display::MonitorMode {

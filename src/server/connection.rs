@@ -3743,6 +3743,10 @@ impl Connection {
 
         match decision {
             VdDecision::Create { display, width, height } => {
+                // 驱动 EDID 上限 2560x1440，超过就等比缩到上限内，否则屏不会激活
+                #[cfg(windows)]
+                let (width, height) =
+                    virtual_display_manager::clamp_to_driver_limit(width, height);
                 log::info!("VD: creating display {} at {}x{}", display, width, height);
                 // 超级屏会改显示拓扑，建屏前先存一份快照，退出时整体回滚
                 #[cfg(windows)]
@@ -3828,6 +3832,9 @@ impl Connection {
     #[cfg(windows)]
     async fn activate_super_screen(&mut self, vd_index: i32, width: u32, height: u32) {
         use std::time::Duration;
+
+        // 双保险：调用方已经夹过一次，这里再夹一次，避免任何路径漏掉
+        let (width, height) = virtual_display_manager::clamp_to_driver_limit(width, height);
 
         // IddCx 建屏是异步的：先等设备名出现
         let mut name = String::new();

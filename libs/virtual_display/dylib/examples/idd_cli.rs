@@ -50,6 +50,31 @@ fn main() {
             "list" => {
                 for n in active_display_names() { println!("  {}", n); }
             }
+            "modes" => {
+                // 枚举某个显示器支持的全部模式
+                let dev = args.get(2).cloned().unwrap_or_default();
+                use winapi::um::wingdi::DEVMODEW;
+                use winapi::um::winuser::{EnumDisplaySettingsW, ENUM_CURRENT_SETTINGS};
+                use std::os::windows::ffi::OsStrExt;
+                let name: Vec<u16> = std::ffi::OsStr::new(&dev).encode_wide().chain(Some(0)).collect();
+                let mut dm: DEVMODEW = std::mem::zeroed();
+                dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+                if EnumDisplaySettingsW(name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) != 0 {
+                    println!("current: {}x{} @{}Hz", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency);
+                }
+                let mut n = 0u32;
+                let mut list: std::collections::BTreeSet<(u32,u32,u32)> = Default::default();
+                loop {
+                    let mut d: DEVMODEW = std::mem::zeroed();
+                    d.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+                    if EnumDisplaySettingsW(name.as_ptr(), n, &mut d) == 0 { break; }
+                    list.insert((d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency));
+                    n += 1;
+                    if n > 500 { break; }
+                }
+                println!("total modes: {}", list.len());
+                for (w,h,f) in list.iter().rev().take(20) { println!("  {}x{} @{}", w, h, f); }
+            }
             "extend" => {
                 let r = SetDisplayConfig(0, std::ptr::null(), 0, std::ptr::null(),
                     SDC_TOPOLOGY_EXTEND | SDC_APPLY | SDC_SAVE_TO_DATABASE);
@@ -59,20 +84,25 @@ fn main() {
                 let idx: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
                 let w: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1920);
                 let h: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(1080);
+                let edid: u32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
                 let mut h_dev: idd::HSWDEVICE = std::ptr::null_mut();
                 if idd::FALSE == idd::DeviceCreate(&mut h_dev) {
                     println!("create_device: {}", msg());
                 }
-                if idd::FALSE == idd::MonitorPlugIn(idx, 0, 20) {
+                if idd::FALSE == idd::MonitorPlugIn(idx, edid, 20) {
                     println!("plug_in({}): FAIL {}", idx, msg());
                 } else {
                     println!("plug_in({}): ok", idx);
                 }
                 let mut modes = vec![idd::MonitorMode { width: w as idd::DWORD, height: h as idd::DWORD, sync: 60 }];
-                if idd::FALSE == idd::MonitorModesUpdate(idx, 1, modes.as_mut_ptr()) {
-                    println!("modes({}): FAIL {}", idx, msg());
+                // 额外塞一个 2560x1440 作为"低档"，看 EDID 首选模式是否限制上限
+                if std::env::var("VD_EXTRA_MODE").is_ok() {
+                    modes.push(idd::MonitorMode { width: 2560, height: 1440, sync: 60 });
+                }
+                if idd::FALSE == idd::MonitorModesUpdate(idx, modes.len() as u32, modes.as_mut_ptr()) {
+                    println!("modes({}): FAIL {} (count={})", idx, msg(), modes.len());
                 } else {
-                    println!("modes({}): ok {}x{}", idx, w, h);
+                    println!("modes({}): ok {}x{} (count={})", idx, w, h, modes.len());
                 }
                 if !h_dev.is_null() { idd::DeviceClose(h_dev); }
             }
@@ -137,6 +167,10 @@ fn main() {
     #[cfg(not(windows))]
     println!("windows only");
 }
+
+
+
+
 
 
 
