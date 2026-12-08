@@ -3982,6 +3982,10 @@ impl Connection {
             crate::platform::restore_hidden_displays(&hidden);
             // 给系统一点时间把显示器重新挂上
             std::thread::sleep(std::time::Duration::from_millis(500));
+        } else {
+            // 兜底：hide 的 spawn_blocking 可能已经执行完但连接任务被取消，
+            // 返回值丢了、内存列表还是空的。落盘记录里如果是本进程写的，按它恢复。
+            crate::platform::restore_persisted_hidden_if_owned_by_current_process();
         }
         let mut restored = false;
         if let Some(snap) = self.super_screen_topology.take() {

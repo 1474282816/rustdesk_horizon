@@ -2730,7 +2730,16 @@ pub fn hide_physical_displays(keep_name: &str) -> Vec<HiddenDisplay> {
             }
             // 记下**当前** DEVMODE（不能读 ENUM_REGISTRY_SETTINGS：
             // 上一次隐藏已经把 0x0 写进注册表，再读回来就是 0x0，恢复会失败）
-            let orig = dm;
+            // 如果这块屏已经是 0x0（上一次崩溃残留），拿它当"原始状态"恢复回去
+            // 只会继续隐藏它。改成记它支持的最大模式，退出时能真正点亮。
+            let orig = if dm.dmPelsWidth == 0 || dm.dmPelsHeight == 0 {
+                match best_mode(dd.DeviceName.as_ptr()) {
+                    Some(best) => best,
+                    None => dm,
+                }
+            } else {
+                dm
+            };
             let mut hide_dm = dm;
             let pos = hide_dm.u1.s2_mut();
             pos.dmPosition.x = 10000;
@@ -2781,6 +2790,35 @@ pub struct HiddenDisplay {
     original: DEVMODEW,
 }
 
+/// 枚举某个显示器支持的所有模式，返回面积最大的那个。
+#[cfg(windows)]
+fn best_mode(dev_name: *const u16) -> Option<DEVMODEW> {
+    let mut best: DEVMODEW = unsafe { std::mem::zeroed() };
+    let mut best_area = 0u32;
+    let mut m = 0u32;
+    loop {
+        let mut d: DEVMODEW = unsafe { std::mem::zeroed() };
+        d.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if unsafe { EnumDisplaySettingsW(dev_name, m, &mut d) } == 0 {
+            break;
+        }
+        let area = d.dmPelsWidth * d.dmPelsHeight;
+        if area > best_area {
+            best_area = area;
+            best = d;
+        }
+        m += 1;
+        if m > 500 {
+            break;
+        }
+    }
+    if best_area == 0 {
+        None
+    } else {
+        Some(best)
+    }
+}
+
 /// 隐藏物理屏时把恢复信息落盘，服务被强杀后下次启动能自动恢复。
 #[cfg(windows)]
 fn hidden_persist_path() -> std::path::PathBuf {
@@ -2790,12 +2828,82 @@ fn hidden_persist_path() -> std::path::PathBuf {
     base.join("RustDesk").join("super_screen_hidden.txt")
 }
 
+/// 判断 PID 是否还活着（用于识别"记录属于正在运行的会话"）。
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        ok && code == STILL_ACTIVE
+    }
+}
+
+/// 解析落盘记录（不含 pid 行）。
+#[cfg(windows)]
+fn parse_hidden_records(text: &str) -> Vec<HiddenDisplay> {
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.starts_with("pid=")) {
+        let mut it = line.split('\t');
+        let (Some(name), Some(dev_hex), Some(dm_hex)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        // dev_name 是 [u16;32]，每个元素 4 个 hex 字符，共 128 字符。
+        // 只校验 64 的话，截断文件会在下面按 i*4 切片时 panic。
+        if dev_hex.len() < 32 * 4 || dm_hex.len() < std::mem::size_of::<DEVMODEW>() * 2 {
+            continue;
+        }
+        let mut dev_name = [0u16; 32];
+        for (i, item) in dev_name.iter_mut().enumerate() {
+            let s = &dev_hex[i * 4..i * 4 + 4];
+            *item = u16::from_str_radix(s, 16).unwrap_or(0);
+        }
+        let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
+        let dm_bytes: &mut [u8] = unsafe {
+            std::slice::from_raw_parts_mut(
+                &mut dm as *mut DEVMODEW as *mut u8,
+                std::mem::size_of::<DEVMODEW>(),
+            )
+        };
+        let mut ok = true;
+        for (i, b) in dm_bytes.iter_mut().enumerate() {
+            match u8::from_str_radix(&dm_hex[i * 2..i * 2 + 2], 16) {
+                Ok(v) => *b = v,
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        // 结构体是从磁盘原样恢复的，dmDriverExtra 必须清零：
+        // 不为 0 时系统会按它声明的长度继续往后读私有数据区，越界。
+        dm.dmDriverExtra = 0;
+        out.push(HiddenDisplay {
+            name: name.to_owned(),
+            dev_name,
+            original: dm,
+        });
+    }
+    out
+}
+
 #[cfg(windows)]
 fn persist_hidden(hidden: &[HiddenDisplay]) {
     if hidden.is_empty() {
         return;
     }
-    let mut text = String::new();
+    // 第一行记拥有者 PID：多个进程可能同时构造 Server，
+    // 启动恢复时必须先确认"写记录的那个进程已经死了"，
+    // 否则会把正在使用的超级屏会话误恢复掉。
+    let mut text = format!("pid={}\n", std::process::id());
     for h in hidden {
         // name + DEVMODEW 原始字节（base64 太重，用 hex 够用）
         let dm_bytes: &[u8] = unsafe {
@@ -2832,152 +2940,39 @@ fn clear_persist() {
 pub fn recover_hidden_displays_on_startup() {
     let path = hidden_persist_path();
     if path.exists() {
-        log::warn!("super screen: found hidden-display record from a previous crash, restoring");
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            let mut restored = 0;
-            for line in text.lines() {
-                let mut it = line.split('\t');
-                let (Some(name), Some(dev_hex), Some(dm_hex)) =
-                    (it.next(), it.next(), it.next())
-                else {
-                    continue;
-                };
-                let mut dev_name = [0u16; 32];
-                // dev_name 是 [u16;32]，每个元素写成 4 个 hex 字符，共 128 字符；
-                // 只校验 64 的话，截断的文件会在下面按 i*4 切片时 panic，
-                // 而且 clear_persist 还没执行，下次启动会继续 panic。必须先卡长度。
-                if dev_hex.len() < 32 * 4 || dm_hex.len() < std::mem::size_of::<DEVMODEW>() * 2 {
-                    continue;
-                }
-                for (i, item) in dev_name.iter_mut().enumerate() {
-                    let s = &dev_hex[i * 4..i * 4 + 4];
-                    match u16::from_str_radix(s, 16) {
-                        Ok(v) => *item = v,
-                        Err(_) => {
-                            *item = 0;
-                        }
-                    }
-                }
-                let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
-                let dm_bytes: &mut [u8] = unsafe {
-                    std::slice::from_raw_parts_mut(
-                        &mut dm as *mut DEVMODEW as *mut u8,
-                        std::mem::size_of::<DEVMODEW>(),
-                    )
-                };
-                let mut ok = true;
-                for (i, b) in dm_bytes.iter_mut().enumerate() {
-                    match u8::from_str_radix(&dm_hex[i * 2..i * 2 + 2], 16) {
-                        Ok(v) => *b = v,
-                        Err(_) => {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                if !ok {
-                    continue;
-                }
-                dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
-                // 结构体是从磁盘原样恢复的，dmDriverExtra 必须清零：
-                // 不为 0 时系统会按它声明的长度继续往后读私有数据区，越界。
-                dm.dmDriverExtra = 0;
-                unsafe {
-                    let rc = ChangeDisplaySettingsExW(
-                        dev_name.as_ptr(),
-                        &mut dm,
-                        NULL as _,
-                        CDS_UPDATEREGISTRY | CDS_NORESET,
-                        NULL,
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            // 读不出来（非 UTF-8 / 被占用）就别删记录，下次再试
+            log::warn!("super screen: hidden-display record unreadable, keep it for next start");
+            return;
+        };
+        // 检查拥有者进程是否还活着：活着说明这是正在使用的会话，不能动
+        if let Some(owner) = text.lines().next().and_then(|l| l.strip_prefix("pid=")) {
+            if let Ok(pid) = owner.trim().parse::<u32>() {
+                if pid != std::process::id() && is_pid_alive(pid) {
+                    log::info!(
+                        "super screen: hidden-display record owned by live pid {}, skip recovery",
+                        pid
                     );
-                    if rc == DISP_CHANGE_SUCCESSFUL {
-                        log::warn!("super screen: recovered physical display {}", name);
-                        restored += 1;
-                    }
-                }
-            }
-            if restored > 0 {
-                unsafe {
-                    ChangeDisplaySettingsExW(std::ptr::null(), NULL as _, NULL as _, 0, NULL);
+                    return;
                 }
             }
         }
+        log::warn!("super screen: found hidden-display record from a previous crash, restoring");
+        let hidden = parse_hidden_records(&text);
+        if hidden.is_empty() {
+            // 一条都解析不出来：保留记录，下次启动再试，别把唯一线索删了
+            log::warn!("super screen: record has no usable entry, keeping it");
+            return;
+        }
+        restore_hidden_displays_inner(&hidden);
         clear_persist();
         return;
     }
 
-    // 没有落盘记录：兜底扫一遍 0x0 的显示器
-    let mut fixed = 0;
-    unsafe {
-        let mut i = 0u32;
-        loop {
-            let mut dd: DISPLAY_DEVICEW = std::mem::zeroed();
-            dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
-            if EnumDisplayDevicesW(std::ptr::null(), i, &mut dd, 0) == 0 {
-                break;
-            }
-            i += 1;
-            if dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER > 0 {
-                continue;
-            }
-            let mut dm: DEVMODEW = std::mem::zeroed();
-            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
-            if EnumDisplaySettingsExW(dd.DeviceName.as_ptr(), ENUM_REGISTRY_SETTINGS, &mut dm, 0) == 0 {
-                continue;
-            }
-            if dm.dmPelsWidth != 0 && dm.dmPelsHeight != 0 {
-                continue;
-            }
-            // 只认我们自己留下的痕迹：隐藏时位置固定写到 (10000,10000)。
-            // 用户主动在"显示设置"里断开的屏不会是这个坐标，别误伤。
-            if dm.u1.s2().dmPosition.x != 10000 || dm.u1.s2().dmPosition.y != 10000 {
-                continue;
-            }
-            // 找一个该屏支持的最大模式
-            let mut best: DEVMODEW = std::mem::zeroed();
-            let mut best_area = 0u32;
-            let mut m = 0u32;
-            loop {
-                let mut d: DEVMODEW = std::mem::zeroed();
-                d.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
-                if EnumDisplaySettingsW(dd.DeviceName.as_ptr(), m, &mut d) == 0 {
-                    break;
-                }
-                let area = d.dmPelsWidth * d.dmPelsHeight;
-                if area > best_area {
-                    best_area = area;
-                    best = d;
-                }
-                m += 1;
-            }
-            if best_area == 0 {
-                continue;
-            }
-            best.u1.s2_mut().dmPosition.x = 0;
-            best.u1.s2_mut().dmPosition.y = 0;
-            best.dmFields |= DM_POSITION;
-            let rc = ChangeDisplaySettingsExW(
-                dd.DeviceName.as_ptr(),
-                &mut best,
-                NULL as _,
-                CDS_UPDATEREGISTRY | CDS_NORESET,
-                NULL,
-            );
-            if rc == DISP_CHANGE_SUCCESSFUL {
-                let l = dd.DeviceName.iter().position(|&c| c == 0).unwrap_or(32);
-                log::warn!(
-                    "super screen: recovered orphaned display {} ({}x{})",
-                    String::from_utf16_lossy(&dd.DeviceName[..l]),
-                    best.dmPelsWidth,
-                    best.dmPelsHeight
-                );
-                fixed += 1;
-            }
-        }
-        if fixed > 0 {
-            ChangeDisplaySettingsExW(std::ptr::null(), NULL as _, NULL as _, 0, NULL);
-        }
-    }
+    // 没有落盘记录就什么都不做。
+    // 不做"扫描所有 0x0 屏并恢复"的兜底：privacy mode 用的是完全相同的
+    // 0x0 + (10000,10000) 手法，盲目恢复会把正在用的隐私屏拆掉、暴露本地桌面。
+    // 正常情况下 hide_physical_displays 一定会先落盘，走不到这里。
 }
 
 /// 恢复被 `hide_physical_displays` 关掉的物理屏。
@@ -2985,6 +2980,42 @@ pub fn recover_hidden_displays_on_startup() {
 pub fn restore_hidden_displays(hidden: &[HiddenDisplay]) {
     if hidden.is_empty() {
         clear_persist();
+        return;
+    }
+    restore_hidden_displays_inner(hidden);
+    clear_persist();
+}
+
+/// 如果落盘记录属于**当前进程**，说明本进程正在隐藏物理屏但内存里的
+/// `HiddenDisplay` 列表丢了（典型场景：hide 的 spawn_blocking 已完成，但
+/// 等待它的连接任务被取消，返回值被丢弃）。这里按记录恢复，避免用户黑屏。
+#[cfg(windows)]
+pub fn restore_persisted_hidden_if_owned_by_current_process() {
+    let path = hidden_persist_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let owns = text
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("pid="))
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(|pid| pid == std::process::id())
+        .unwrap_or(false);
+    if !owns {
+        return;
+    }
+    log::warn!("super screen: restoring displays from own persist record");
+    let hidden = parse_hidden_records(&text);
+    if !hidden.is_empty() {
+        restore_hidden_displays_inner(&hidden);
+    }
+    clear_persist();
+}
+
+#[cfg(windows)]
+fn restore_hidden_displays_inner(hidden: &[HiddenDisplay]) {
+    if hidden.is_empty() {
         return;
     }
     unsafe {
@@ -3007,7 +3038,6 @@ pub fn restore_hidden_displays(hidden: &[HiddenDisplay]) {
         }
         ChangeDisplaySettingsExW(std::ptr::null(), NULL as _, NULL as _, 0, NULL);
     }
-    clear_persist();
 }
 
 /// 回滚到快照拓扑。1610（配置无效）时按 600/1200ms 重试。

@@ -775,72 +775,81 @@ pub mod rustdesk_idd {
         idx: u32,
         mut modes: Vec<virtual_display::MonitorMode>,
     ) -> ResultType<()> {
-        let mut manager = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
-        manager.prepare_driver()?;
-        if !manager.peer_index_name.contains_key(&idx) {
-            let device_names = get_device_names().into_iter().collect();
-            if modes.is_empty() {
-                modes.push(virtual_display::MonitorMode {
-                    width: 1920,
-                    height: 1080,
-                    sync: 60,
-                });
+        // 注意：这里不能把 VIRTUAL_DISPLAY_MANAGER 的锁一直拿着。
+        // get_new_device_name 最多轮询 7 秒，extend_desktop 还会重试约 2 秒，
+        // 持锁期间 get_virtual_displays / get_platform_additions / plug_out 全部会被挡住，
+        // 而 get_platform_additions 是 display_service 每秒都在调的路由。
+        // 所以只在"读/写共享状态"的瞬间加锁。
+        {
+            let mut manager = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
+            manager.prepare_driver()?;
+            if manager.peer_index_name.contains_key(&idx) {
+                return Ok(());
             }
-            match VirtualDisplayManager::plug_in_monitor(idx, modes.as_slice()) {
-                Ok(_) => {
-                    let device_name = get_new_device_name(
-                        &device_names,
-                        modes.first().map(|m| m.width).unwrap_or(0),
-                        modes.first().map(|m| m.height).unwrap_or(0),
-                    );
-                    if device_name.is_empty() {
-                        // 插屏成功了但没在 3 秒内枚举到设备名：不要写入空串，
-                        // 否则下次 toggle 会被 "contains_key" 判成已激活而永远不再重试。
-                        // 很可能是装在原始 EDID 驱动（上限 2560x1440）上，请求了更大分辨率。
-                        // 这里回退到 2560x1440 再试一次，保证老驱动也能出画面。
-                        let (w, h) = modes.first().map(|m| (m.width, m.height)).unwrap_or((0, 0));
-                        let mut retried = false;
-                        if w > 2560 || h > 1440 {
-                            log::warn!(
-                                "virtual display {} did not activate at {}x{}, retry at 2560x1440",
-                                idx,
-                                w,
-                                h
-                            );
-                            let fallback = vec![virtual_display::MonitorMode {
-                                width: 2560,
-                                height: 1440,
-                                sync: 60,
-                            }];
-                            if VirtualDisplayManager::plug_in_monitor(idx, fallback.as_slice()).is_ok() {
-                                let n = get_new_device_name(&device_names, 2560, 1440);
-                                if !n.is_empty() {
-                                    log::info!(
-                                        "virtual display {} -> {} (fallback 2560x1440)",
-                                        idx,
-                                        n
-                                    );
-                                    manager.peer_index_name.insert(idx, n);
-                                    retried = true;
-                                }
+        }
+
+        let device_names = get_device_names().into_iter().collect();
+        if modes.is_empty() {
+            modes.push(virtual_display::MonitorMode {
+                width: 1920,
+                height: 1080,
+                sync: 60,
+            });
+        }
+        match VirtualDisplayManager::plug_in_monitor(idx, modes.as_slice()) {
+            Ok(_) => {
+                let device_name = get_new_device_name(
+                    &device_names,
+                    modes.first().map(|m| m.width).unwrap_or(0),
+                    modes.first().map(|m| m.height).unwrap_or(0),
+                );
+                let mut final_name = device_name;
+                if final_name.is_empty() {
+                    // 插屏成功了但没在 3 秒内枚举到设备名：不要写入空串，
+                    // 否则下次 toggle 会被 "contains_key" 判成已激活而永远不再重试。
+                    // 很可能是装在原始 EDID 驱动（上限 2560x1440）上，请求了更大分辨率。
+                    // 这里回退到 2560x1440 再试一次，保证老驱动也能出画面。
+                    let (w, h) = modes.first().map(|m| (m.width, m.height)).unwrap_or((0, 0));
+                    if w > 2560 || h > 1440 {
+                        log::warn!(
+                            "virtual display {} did not activate at {}x{}, retry at 2560x1440",
+                            idx,
+                            w,
+                            h
+                        );
+                        let fallback = vec![virtual_display::MonitorMode {
+                            width: 2560,
+                            height: 1440,
+                            sync: 60,
+                        }];
+                        if VirtualDisplayManager::plug_in_monitor(idx, fallback.as_slice()).is_ok() {
+                            let n = get_new_device_name(&device_names, 2560, 1440);
+                            if !n.is_empty() {
+                                log::info!(
+                                    "virtual display {} -> {} (fallback 2560x1440)",
+                                    idx,
+                                    n
+                                );
+                                final_name = n;
                             }
                         }
-                        if !retried {
-                            log::warn!(
-                                "virtual display {} plugged in but device name not found",
-                                idx
-                            );
-                        }
-                    } else {
-                        log::info!("virtual display {} -> {}", idx, device_name);
-                        manager.peer_index_name.insert(idx, device_name);
                     }
                 }
-                Err(e) => {
-                    log::error!("Plug in monitor failed {}", e);
-                    // 不能吞掉错误：上层要靠这个错误决定是否降级到 Amyuni / 给客户端提示
-                    return Err(e);
+                if final_name.is_empty() {
+                    log::warn!("virtual display {} plugged in but device name not found", idx);
+                } else {
+                    log::info!("virtual display {} -> {}", idx, final_name);
+                    VIRTUAL_DISPLAY_MANAGER
+                        .lock()
+                        .unwrap()
+                        .peer_index_name
+                        .insert(idx, final_name);
                 }
+            }
+            Err(e) => {
+                log::error!("Plug in monitor failed {}", e);
+                // 不能吞掉错误：上层要靠这个错误决定是否降级到 Amyuni / 给客户端提示
+                return Err(e);
             }
         }
         Ok(())
