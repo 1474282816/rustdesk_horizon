@@ -2661,6 +2661,39 @@ pub fn snapshot_display_topology() -> Option<DisplayTopologySnapshot> {
     query_display_config().map(|(paths, modes)| DisplayTopologySnapshot { paths, modes })
 }
 
+/// 把当前所有"可用但未接入桌面"的显示器并入桌面（扩展模式）。
+///
+/// IddCx 驱动 `MonitorPlugIn` 之后，系统只是**枚举**出这块虚拟屏（WMI 里能看到 EDID 名字、
+/// 也能枚举出模式），但它的 CCD path 是 inactive 的：既没有 source mode 也没有 position。
+/// 这种屏不会被 `EnumDisplayDevices` 的 ACTIVE 过滤放行，`EnumDisplaySettingsEx(ENUM_CURRENT_SETTINGS)`
+/// 也返回失败，所以既拿不到设备名，也没法采集。
+/// 这一步就是 UU 远程 `manual_virtual_display.cpp` 里做的桌面重排。
+#[cfg(windows)]
+pub fn extend_desktop_to_all_displays() -> ResultType<()> {
+    unsafe {
+        // 注意：`SDC_TOPOLOGY_EXTEND | SDC_APPLY` 返回 0 表示成功；
+        // 但一旦再叠加 SDC_SAVE_TO_DATABASE / SDC_VALIDATE，返回值会变成 87
+        // （参数无效），实测此时拓扑**其实已经生效**，只是返回值不可信。
+        // 所以这里只用 APPLY，不叠加其它标志。
+        let mut last = 0;
+        for attempt in 0..4u32 {
+            let ret = SetDisplayConfig(
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                SDC_TOPOLOGY_EXTEND | SDC_APPLY,
+            );
+            if ret == 0 {
+                return Ok(());
+            }
+            last = ret;
+            std::thread::sleep(std::time::Duration::from_millis(200 + 200 * attempt as u64));
+        }
+        bail!("SetDisplayConfig(extend desktop) failed, code {}", last);
+    }
+}
+
 /// 回滚到快照拓扑。1610（配置无效）时按 600/1200ms 重试。
 #[cfg(windows)]
 pub fn restore_display_topology(snap: &DisplayTopologySnapshot) -> ResultType<()> {

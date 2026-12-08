@@ -551,12 +551,25 @@ pub mod rustdesk_idd {
         }
 
         fn install_update_driver(&mut self) -> ResultType<()> {
+            // 设备已经存在（服务进程早先建过、或设备是持久化的软件设备）时，
+            // SwDeviceCreate 会返回 0x800700b7 "Cannot create a file when that file already exists"。
+            // 老代码只匹配 "Device is already created" 这一种文案，匹配不到就 bail，
+            // 结果整个插屏链路在真机上直接失败且被上层吞掉。这里先查状态，再按错误码兜底。
+            if virtual_display::is_device_created() {
+                self.is_driver_installed = true;
+                return Ok(());
+            }
             if let Err(e) = virtual_display::create_device() {
-                if !e.to_string().contains("Device is already created") {
-                    bail!("Create device failed {}", e);
+                let msg = e.to_string();
+                let already_exists = msg.contains("already created")
+                    || msg.contains("already exists")
+                    || msg.contains("0x800700b7")
+                    || msg.contains("0x800700B7");
+                if !already_exists {
+                    bail!("Create device failed {}", msg);
                 }
             }
-            // Reboot is not required for this case.
+            // 设备刚建好，驱动文件（INF）需要装一次；已装过会走更新分支，代价很小
             let mut _reboot_required = false;
             virtual_display::install_update_driver(&mut _reboot_required)?;
             self.is_driver_installed = true;
@@ -569,6 +582,14 @@ pub mod rustdesk_idd {
             }
             if let Err(e) = virtual_display::update_monitor_modes(index, &modes) {
                 log::error!("Update monitor modes failed {}", e);
+            }
+            // 关键一步：IddCx 插屏只让系统"枚举"出这块屏，它的 CCD path 还是 inactive，
+            // 没有 source mode 也没有坐标，因此 EnumDisplayDevices 拿不到（ACTIVE 过滤），
+            // EnumDisplaySettingsEx(ENUM_CURRENT_SETTINGS) 也失败。
+            // 必须显式把桌面扩展过去，它才真正成为一块可采集的显示器。
+            // 这一步和 UU 远程 manual_virtual_display.cpp 的桌面重排等价。
+            if let Err(e) = crate::platform::extend_desktop_to_all_displays() {
+                log::error!("extend desktop to virtual display failed: {}", e);
             }
             Ok(())
         }
@@ -596,7 +617,7 @@ pub mod rustdesk_idd {
         }];
         let device_names = get_device_names().into_iter().collect();
         VirtualDisplayManager::plug_in_monitor(VIRTUAL_DISPLAY_INDEX_FOR_HEADLESS, &modes)?;
-        let device_name = get_new_device_name(&device_names);
+        let device_name = get_new_device_name(&device_names, 1920, 1080);
         manager.headless_index_name = Some((VIRTUAL_DISPLAY_INDEX_FOR_HEADLESS, device_name));
         Ok(())
     }
@@ -613,23 +634,67 @@ pub mod rustdesk_idd {
         }
     }
 
-    fn get_new_device_name(device_names: &HashSet<String>) -> String {
-        for _ in 0..3 {
-            let device_names_af: HashSet<String> = get_device_names().into_iter().collect();
-            let diff_names: Vec<_> = device_names_af.difference(&device_names).collect();
-            if diff_names.len() == 1 {
-                return diff_names[0].clone();
-            } else if diff_names.len() > 1 {
-                log::error!(
-                    "Failed to get diff device names after plugin virtual display, more than one diff names: {:?}",
-                    &diff_names
-                );
-                return "".to_string();
+    /// 在插屏 + 扩展桌面之后，从显示器枚举里挑出"新出现的那块"。
+    ///
+    /// 正常情况下只多出 1 块，直接返回。若同时多出多块（例如机器上还装着别的虚拟显示器驱动，
+    /// 扩展桌面把它们一并点亮了），按目标分辨率挑，避免把别的屏当成超级屏。
+    fn get_new_device_name(
+        device_names: &HashSet<String>,
+        want_w: u32,
+        want_h: u32,
+    ) -> String {
+        // IddCx 插屏到显示器真正带有效模式出现在 EnumDisplayDevices 里，实测要 0.3~4 秒
+        // （首次运行还要装一次驱动，更慢）。原来只等 3×50ms，几乎必然拿不到名字。
+        //
+        // 另外不能假设"只多出 1 块"：装驱动 / 重新枚举时，系统可能同时冒出 2 个设备实例；
+        // 机器上也可能装着别的虚拟显示器驱动（扩展桌面会把它们一并点亮）。
+        // 所以这里按"分辨率对得上"来挑，只有在完全匹配不到时才退回"唯一新增"。
+        for _ in 0..140 {
+            let now: HashSet<String> = get_device_names().into_iter().collect();
+            let diff: Vec<&String> = now.difference(&device_names).collect();
+            if !diff.is_empty() {
+                // 1) 分辨率精确匹配
+                let mut matched: Vec<&String> = diff
+                    .iter()
+                    .filter(|n| {
+                        crate::platform::current_resolution(n)
+                            .map(|r| r.width as u32 == want_w && r.height as u32 == want_h)
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if matched.len() == 1 {
+                    return matched.remove(0).clone();
+                }
+                if matched.len() > 1 {
+                    // 同分辨率多块：取设备名序号最大的（最新创建的那块）
+                    matched.sort_by_key(|n| {
+                        n.trim_start_matches("\\\\.\\DISPLAY")
+                            .parse::<u32>()
+                            .unwrap_or(0)
+                    });
+                    let picked = matched.pop().unwrap().clone();
+                    log::warn!(
+                        "multiple new displays at {}x{}: {:?}, picked {}",
+                        want_w,
+                        want_h,
+                        diff,
+                        picked
+                    );
+                    return picked;
+                }
+                // 2) 只有一块新增：即使分辨率还没稳定也先返回（老行为）
+                if diff.len() == 1 {
+                    return diff[0].clone();
+                }
             }
-            // Sleep is needed here to wait for the virtual display to be ready.
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        log::error!("Failed to get diff device names after plugin virtual display",);
+        log::error!(
+            "Failed to find new virtual display at {}x{} within 7s",
+            want_w,
+            want_h
+        );
         "".to_string()
     }
 
@@ -670,11 +735,27 @@ pub mod rustdesk_idd {
             }
             match VirtualDisplayManager::plug_in_monitor(idx, modes.as_slice()) {
                 Ok(_) => {
-                    let device_name = get_new_device_name(&device_names);
-                    manager.peer_index_name.insert(idx, device_name);
+                    let device_name = get_new_device_name(
+                        &device_names,
+                        modes.first().map(|m| m.width).unwrap_or(0),
+                        modes.first().map(|m| m.height).unwrap_or(0),
+                    );
+                    if device_name.is_empty() {
+                        // 插屏成功了但没在 3 秒内枚举到设备名：不要写入空串，
+                        // 否则下次 toggle 会被 "contains_key" 判成已激活而永远不再重试。
+                        log::warn!(
+                            "virtual display {} plugged in but device name not found",
+                            idx
+                        );
+                    } else {
+                        log::info!("virtual display {} -> {}", idx, device_name);
+                        manager.peer_index_name.insert(idx, device_name);
+                    }
                 }
                 Err(e) => {
                     log::error!("Plug in monitor failed {}", e);
+                    // 不能吞掉错误：上层要靠这个错误决定是否降级到 Amyuni / 给客户端提示
+                    return Err(e);
                 }
             }
         }
@@ -706,8 +787,14 @@ pub mod rustdesk_idd {
                     let device_names = get_device_names().into_iter().collect();
                     match VirtualDisplayManager::plug_in_monitor(idx, m) {
                         Ok(_) => {
-                            let device_name = get_new_device_name(&device_names);
-                            manager.peer_index_name.insert(idx, device_name);
+                            let device_name = get_new_device_name(
+                                &device_names,
+                                m.first().map(|x| x.width).unwrap_or(0),
+                                m.first().map(|x| x.height).unwrap_or(0),
+                            );
+                            if !device_name.is_empty() {
+                                manager.peer_index_name.insert(idx, device_name);
+                            }
                             indices.push(idx);
                         }
                         Err(e) => {
@@ -1289,12 +1376,30 @@ mod windows {
                 continue;
             }
 
+            // 注意：DeviceName / DeviceString 是定长 u16 数组，直接 String::from_utf16 会把
+            // 末尾的一串 0 也解码进来（得到 "\\.\DISPLAY169\0\0\0..."）。
+            // 超级屏要靠这个名字去 display_service 的列表里做 `d.name() == name` 精确匹配，
+            // 带 NUL 就永远匹配不上，所以这里按第一个 NUL 截断。
+            let name_len = dd
+                .DeviceName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(dd.DeviceName.len());
+            let str_len = dd
+                .DeviceString
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(dd.DeviceString.len());
             if let (Ok(device_name), Ok(ds)) = (
-                String::from_utf16(&dd.DeviceName),
-                String::from_utf16(&dd.DeviceString),
+                String::from_utf16(&dd.DeviceName[..name_len]),
+                String::from_utf16(&dd.DeviceString[..str_len]),
             ) {
                 if let Some(s) = device_string {
-                    if ds.len() >= s.len() && &ds[..s.len()] == s {
+                    // 常量 RUSTDESK_IDD_DEVICE_STRING 末尾带 '\0'（C 字符串习惯），
+                    // 而这里 ds 已经按第一个 NUL 截断过了，所以要先去掉 s 末尾的 NUL 再比较。
+                    // 老代码没截断 ds，靠 ds 自己也带一串 NUL 才"碰巧"匹配上。
+                    let s = s.trim_end_matches('\0');
+                    if ds.starts_with(s) {
                         device_names.push(device_name);
                     }
                 } else {

@@ -127,7 +127,16 @@ pub fn create_device() -> ResultType<()> {
         let mut lock_device = H_SW_DEVICE.lock().unwrap();
         let mut h_sw_device = *lock_device as win10::idd::HSWDEVICE;
         if win10::idd::DeviceCreate(&mut h_sw_device) == win10::idd::FALSE {
-            bail!("{}", win10::get_last_msg()?);
+            let msg = win10::get_last_msg()?.to_owned();
+            // 设备已经存在（服务重启、上一次没清理干净、或软件设备是持久化的）时，
+            // SwDeviceCreate 返回 HRESULT 0x800700b7（文件已存在）。
+            // 这不是错误：插屏/拔屏都是按接口 GUID 自己开句柄的，不需要我们持有设备句柄。
+            // 老版本在这里直接 bail，导致真机上第一次插屏之后就再也插不上。
+            if msg.contains("0x800700b7") || msg.contains("already exists") {
+                hbb_common::log::warn!("create_device: device already exists, continuing: {}", msg);
+                return Ok(());
+            }
+            bail!("{}", msg);
         } else {
             *lock_device = h_sw_device as u64;
         }
@@ -189,3 +198,4 @@ pub fn update_monitor_modes(
     }
     Ok(())
 }
+
