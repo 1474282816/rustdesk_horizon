@@ -3,8 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
+import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 /// UU 风格的设备卡片。
@@ -13,14 +16,20 @@ import 'package:flutter_svg/flutter_svg.dart';
 /// 不自己加载，方便在不同面板里复用。
 class UuPeerCard extends StatefulWidget {
   final Peer peer;
+  /// 这张卡片属于哪个面板（决定右键菜单里能做什么）
+  final PeerTabIndex tab;
   final VoidCallback onConnect;
   final VoidCallback? onRemove;
+  /// 重命名/删除/加收藏之后通知外层刷新
+  final VoidCallback? onChanged;
 
   const UuPeerCard({
     Key? key,
     required this.peer,
+    required this.tab,
     required this.onConnect,
     this.onRemove,
+    this.onChanged,
   }) : super(key: key);
 
   @override
@@ -198,32 +207,100 @@ class _UuPeerCardState extends State<UuPeerCard> {
         iconSize: 16,
         icon: Icon(Icons.more_horiz, size: 16, color: p.textSecondary),
         position: PopupMenuPosition.under,
-        onSelected: (v) {
-          if (v == 'copy') {
-            Clipboard.setData(ClipboardData(text: widget.peer.id));
-            showToast(translate('Copied'));
-          } else if (v == 'remove') {
-            widget.onRemove?.call();
-          }
-        },
-        itemBuilder: (context) => [
-          PopupMenuItem(
-            value: 'copy',
-            height: 34,
-            child: Text(translate('Copy ID'),
-                style: const TextStyle(fontSize: 13)),
-          ),
-          if (widget.onRemove != null)
-            PopupMenuItem(
-              value: 'remove',
-              height: 34,
-              child: Text(
-                translate('Delete'),
-                style: TextStyle(fontSize: 13, color: p.danger),
-              ),
-            ),
-        ],
+        onSelected: _onMenuSelected,
+        itemBuilder: (context) => _menuItems(context, p),
       ),
     );
+  }
+
+  List<PopupMenuEntry<String>> _menuItems(BuildContext context, UuPalette p) {
+    final style = TextStyle(fontSize: 13, color: p.textPrimary);
+    return [
+      PopupMenuItem(
+        value: 'connect',
+        height: 34,
+        child: Text(translate('Connect'), style: style),
+      ),
+      PopupMenuItem(
+        value: 'copy',
+        height: 34,
+        child: Text(translate('Copy ID'), style: style),
+      ),
+      PopupMenuItem(
+        value: 'rename',
+        height: 34,
+        child: Text(translate('Rename'), style: style),
+      ),
+      // 最近/局域网可以加收藏；收藏面板可以取消收藏
+      if (widget.tab == PeerTabIndex.recent ||
+          widget.tab == PeerTabIndex.lan)
+        PopupMenuItem(
+          value: 'fav',
+          height: 34,
+          child: Text(translate('Add to Favorites'), style: style),
+        ),
+      if (widget.tab == PeerTabIndex.fav)
+        PopupMenuItem(
+          value: 'unfav',
+          height: 34,
+          child: Text(translate('Remove from Favorites'), style: style),
+        ),
+      if (widget.onRemove != null)
+        PopupMenuItem(
+          value: 'remove',
+          height: 34,
+          child: Text(
+            translate('Delete'),
+            style: TextStyle(fontSize: 13, color: p.danger),
+          ),
+        ),
+    ];
+  }
+
+  void _onMenuSelected(String v) async {
+    switch (v) {
+      case 'connect':
+        widget.onConnect();
+        break;
+      case 'copy':
+        Clipboard.setData(ClipboardData(text: widget.peer.id));
+        showToast(translate('Copied'));
+        break;
+      case 'rename':
+        final oldName =
+            await bind.mainGetPeerOption(id: widget.peer.id, key: 'alias');
+        renameDialog(
+          oldName: oldName,
+          onSubmit: (String newName) async {
+            if (newName == oldName) return;
+            if (widget.tab == PeerTabIndex.ab) {
+              await gFFI.abModel.changeAlias(id: widget.peer.id, alias: newName);
+            }
+            await bind.mainSetPeerAlias(id: widget.peer.id, alias: newName);
+            showToast(translate('Successful'));
+            widget.onChanged?.call();
+          },
+        );
+        break;
+      case 'fav':
+        final favs = (await bind.mainGetFav()).toList();
+        if (!favs.contains(widget.peer.id)) {
+          favs.add(widget.peer.id);
+          await bind.mainStoreFav(favs: favs);
+          showToast(translate('Successful'));
+        }
+        break;
+      case 'unfav':
+        final favs = (await bind.mainGetFav()).toList();
+        if (favs.remove(widget.peer.id)) {
+          await bind.mainStoreFav(favs: favs);
+          showToast(translate('Successful'));
+          widget.onChanged?.call();
+        }
+        break;
+      case 'remove':
+        widget.onRemove?.call();
+        break;
+    }
   }
 }

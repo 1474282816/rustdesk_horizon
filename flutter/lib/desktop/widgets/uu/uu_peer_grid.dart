@@ -145,8 +145,10 @@ class _UuPeerGridState extends State<UuPeerGrid> {
         return UuPeerCard(
           key: ValueKey('${widget.tab.index}-${peer.id}'),
           peer: peer,
+          tab: widget.tab,
           onConnect: () => connect(context, peer.id),
           onRemove: _canRemove ? () => _remove(peer) : null,
+          onChanged: _onModelChanged,
         );
       },
     );
@@ -197,6 +199,7 @@ class _UuPeerGridState extends State<UuPeerGrid> {
       case PeerTabIndex.ab:
         return translate('empty_address_book_tip');
       case PeerTabIndex.group:
+        // 上游没有 empty_group_tip 这个 key，这里直接写死文案
         return '没有可访问的设备';
     }
   }

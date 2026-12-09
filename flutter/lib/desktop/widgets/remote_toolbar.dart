@@ -120,13 +120,30 @@ class _ToolbarTheme {
   //   color       = 图标颜色（不是背景色）
   //   hoverColor  = 悬停时的背景色
   //   背景规则     = 悬停用 hoverColor；未悬停时"激活"给浅蓝底，普通态透明
-  static const Color blueColor = UuTheme.brand; // 激活态图标
-  static const Color hoverBlueColor = UuTheme.brandLight; // 激活态悬停底
-  static const Color inactiveColor = UuTheme.textPrimary; // 普通态图标
-  static const Color hoverInactiveColor = UuTheme.hoverBg; // 普通态悬停底
+  //
+  // 深浅主题：工具栏在 remote 子窗口里，拿不到主窗口的 Theme，
+  // 所以用 `syncFrom(Theme.of(context))` 在每次 build 开头同步一份调色板。
+  static UuPalette _palette = UuPalette.light;
 
-  static const Color redColor = UuTheme.danger;
-  static const Color hoverRedColor = Color(0xFFFDECEC); // 危险态悬停底
+  /// 在 build 开头调用，把当前主题的配色同步进来
+  static void syncFrom(BuildContext context) {
+    _palette = UuPalette.of(context);
+  }
+
+  static Color get blueColor => _palette.brand; // 激活态图标
+  static Color get hoverBlueColor => _palette.brandLight; // 激活态悬停底
+  static Color get inactiveColor => _palette.textPrimary; // 普通态图标
+  static Color get hoverInactiveColor => _palette.hoverBg; // 普通态悬停底
+
+  static Color get redColor => _palette.danger;
+  static Color get hoverRedColor =>
+      _palette == UuPalette.dark ? const Color(0xFF3A2226) : const Color(0xFFFDECEC);
+
+  /// 浮动条本体的底色与边框（跟随主题）
+  static Color get panelColor => _palette.panel;
+  static Color get borderLightColor => _palette.borderLight;
+  /// 激活态的浅底（未悬停时）
+  static Color get selectedBgColor => _palette.selectedBg;
 
   /// 判断某个 color 是否代表"激活"（图标用蓝/红即为激活）
   static bool isActive(Color c) => c == blueColor || c == redColor;
@@ -149,11 +166,9 @@ class _ToolbarTheme {
       : const EdgeInsets.fromLTRB(8, 10, 8, 10);
   static const double menuButtonBorderRadius = UuTheme.radiusButton;
 
-  static Color borderColor(BuildContext context) =>
-      UuTheme.border;
+  static Color borderColor(BuildContext context) => _palette.border;
 
-  static Color? dividerColor(BuildContext context) =>
-      UuTheme.divider;
+  static Color? dividerColor(BuildContext context) => _palette.divider;
 
   static MenuStyle defaultMenuStyle(BuildContext context) => MenuStyle(
         side: MaterialStateProperty.all(BorderSide(
@@ -329,6 +344,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
 
   @override
   Widget build(BuildContext context) {
+    _ToolbarTheme.syncFrom(context);
     return Obx(() {
       // Wait for initialization to complete to prevent flickering
       if (!widget.state.initialized.value) {
@@ -420,12 +436,13 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // UU 浮动条：白底 + 1px 浅边框 + 4px 圆角 + 柔和阴影
+        // UU 浮动条：面板底 + 1px 浅边框 + 4px 圆角 + 柔和阴影
         Container(
           decoration: BoxDecoration(
-            color: UuTheme.panel,
+            color: _ToolbarTheme.panelColor,
             borderRadius: toolbarBorderRadius,
-            border: Border.all(color: UuTheme.borderLight, width: 1),
+            border: Border.all(
+                color: _ToolbarTheme.borderLightColor, width: 1),
             boxShadow: UuTheme.toolbarShadow,
           ),
           child: SingleChildScrollView(
@@ -2323,7 +2340,7 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
                           : (_ToolbarTheme.isActive(widget.color)
                               ? (widget.color == _ToolbarTheme.redColor
                                   ? _ToolbarTheme.hoverRedColor
-                                  : UuTheme.selectedBg)
+                                  : _ToolbarTheme.selectedBgColor)
                               : Colors.transparent),
                     ),
                     child: icon)),
@@ -2413,7 +2430,7 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
                               : (_ToolbarTheme.isActive(widget.color)
                                   ? (widget.color == _ToolbarTheme.redColor
                                       ? _ToolbarTheme.hoverRedColor
-                                      : UuTheme.selectedBg)
+                                      : _ToolbarTheme.selectedBgColor)
                                   : Colors.transparent),
                         ),
                         child: icon))),
@@ -2654,8 +2671,9 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     final isFullscreen = stateGlobal.fullscreen;
     const double iconSize = 20;
 
-    buttonWrapper(VoidCallback? onPressed, Widget child,
-        {Color hoverColor = _ToolbarTheme.blueColor}) {
+    // hoverColor 不能做默认值：它现在是随主题变化的 getter，不是编译期常量
+    buttonWrapper(VoidCallback? onPressed, Widget child, {Color? hoverColor}) {
+      final hover = hoverColor ?? _ToolbarTheme.blueColor;
       final bgColor = buttonStyle.backgroundColor?.resolve({});
       return TextButton(
         onPressed: onPressed,
@@ -2663,7 +2681,7 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
         style: buttonStyle.copyWith(
           backgroundColor: MaterialStateProperty.resolveWith((states) {
             if (states.contains(MaterialState.hovered)) {
-              return (bgColor ?? hoverColor).withOpacity(0.15);
+              return (bgColor ?? hover).withOpacity(0.15);
             }
             return bgColor;
           }),

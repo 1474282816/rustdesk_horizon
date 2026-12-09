@@ -288,6 +288,20 @@ class UuTheme {
         ),
       ),
       dividerTheme: DividerThemeData(color: divider, thickness: 1, space: 1),
+      // 对话框（改名、删除确认、设密码等）跟着主题走，避免深色下白底黑字
+      dialogTheme: base.dialogTheme.copyWith(
+        backgroundColor: panel,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radiusPopover),
+        ),
+        titleTextStyle: TextStyle(
+          fontSize: fontTitle,
+          color: textPrimary,
+          fontWeight: FontWeight.w600,
+        ),
+        contentTextStyle: TextStyle(fontSize: fontBody, color: textPrimary),
+      ),
       popupMenuTheme: base.popupMenuTheme.copyWith(
         color: panel,
         surfaceTintColor: Colors.transparent,

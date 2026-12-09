@@ -234,12 +234,12 @@ class _UuHomePageState extends State<UuHomePage>
     super.build(context);
     return Stack(
       children: [
-        // 常驻一个隐藏的旧首页：它负责注册 stop-service 的 RxBool、
-        // 以及主窗口的跨窗口消息处理器（连接请求、托盘唤回等）。
-        // 不参与绘制，但保留这些副作用，避免功能缺失。
+        // 常驻一个只跑副作用、不渲染的旧首页：它负责注册 stop-service 的
+        // RxBool、主窗口的跨窗口消息处理器（连接请求、托盘唤回等），
+        // 以及 ID/服务状态轮询。
         const Offstage(
           offstage: true,
-          child: DesktopHomePage(),
+          child: DesktopHomePage(sideEffectsOnly: true),
         ),
         AnimatedBuilder(
           animation: gFFI.peerTabModel,
