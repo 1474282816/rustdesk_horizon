@@ -173,6 +173,32 @@ pub fn capture_cursor_embedded() -> bool {
     scrap::is_cursor_embedded()
 }
 
+/// 判断"这块屏的采集结果里是否已经包含鼠标光标"。
+///
+/// 两个来源：
+/// 1. 采集后端自己报告光标内嵌（X11 的某些实现）
+/// 2. 这块屏是 IDD 虚拟屏 —— IddCx 驱动没有实现
+///    EVT_IDD_CX_MONITOR_SETUP_HARDWARE_CURSOR，Windows 只能用软件光标
+///    把指针画进桌面画面，DXGI / GDI 采集都会带上它。
+///
+/// 第 2 点必须如实上报，否则客户端会在已经"烧着光标"的画面上再叠一个
+/// 远端光标，用户就会看到两个鼠标、其中一个还带网络延迟。
+#[inline]
+pub fn is_cursor_embedded_for_display(display_name: &str) -> bool {
+    if capture_cursor_embedded() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if !display_name.is_empty()
+            && crate::virtual_display_manager::rustdesk_idd::is_idd_display(display_name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[inline]
 #[cfg(windows)]
 pub fn is_privacy_mode_mag_supported() -> bool {
@@ -377,6 +403,8 @@ fn build_display_infos(all: &[Display]) -> Vec<DisplayInfo> {
                 ((d.width() as f64) / scale).round() as usize,
                 (d.height() as f64 / scale).round() as usize,
             );
+            // 先算好"是否已含光标"，再把 display_name 移进结构体
+            let cursor_embedded = is_cursor_embedded_for_display(&display_name);
             DisplayInfo {
                 x: d.origin().0 as _,
                 y: d.origin().1 as _,
@@ -384,7 +412,7 @@ fn build_display_infos(all: &[Display]) -> Vec<DisplayInfo> {
                 height: d.height() as _,
                 name: display_name,
                 online: d.is_online(),
-                cursor_embedded: false,
+                cursor_embedded,
                 original_resolution,
                 scale,
                 ..Default::default()
@@ -678,6 +706,21 @@ mod tests {
             src.contains("fn build_display_infos("),
             "build_display_infos helper must exist for lock merging"
         );
+    }
+
+    #[test]
+    fn virtual_display_reports_cursor_embedded() {
+        // IddCx 驱动没有硬件光标回调，Windows 只能把光标画进画面；
+        // 采集层必须如实上报，否则客户端会再画一个远端光标 → 两个鼠标。
+        // 这里只验证函数契约：空名字不算，非虚拟屏也不凭空算。
+        assert!(
+            !is_cursor_embedded_for_display(""),
+            "empty display name must not be reported as cursor-embedded"
+        );
+        // 真实虚拟屏判断依赖系统枚举，单测里不构造，靠真机验证。
+        // 至少要保证：这个函数在非 Windows / 非虚拟屏时不会误报。
+        #[cfg(not(windows))]
+        assert!(!is_cursor_embedded_for_display("\\\\.\\DISPLAY1"));
     }
 
     #[test]

@@ -1395,7 +1395,9 @@ pub fn make_display_changed_msg(
         width: display.width,
         height: display.height,
         cursor_embedded: match source {
-            VideoSource::Monitor => display_service::capture_cursor_embedded(),
+            VideoSource::Monitor => {
+                display_service::is_cursor_embedded_for_display(&display.name)
+            }
             VideoSource::Camera => false,
         },
         #[cfg(not(target_os = "android"))]
