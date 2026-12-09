@@ -20,6 +20,66 @@ class UuTipBanner extends StatefulWidget {
   State<UuTipBanner> createState() => _UuTipBannerState();
 }
 
+/// 预设密码安全告警。
+///
+/// 旧首页在左侧栏顶部用一条黄底红字横幅提示，UU 布局没有左侧栏了，
+/// 这里按同样条件（内置选项 + isPresetPassword）重建，样式换成主题色。
+class UuPresetPasswordWarning extends StatefulWidget {
+  const UuPresetPasswordWarning({Key? key}) : super(key: key);
+
+  @override
+  State<UuPresetPasswordWarning> createState() =>
+      _UuPresetPasswordWarningState();
+}
+
+class _UuPresetPasswordWarningState extends State<UuPresetPasswordWarning> {
+  bool _show = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _check();
+  }
+
+  Future<void> _check() async {
+    if (bind.mainGetBuildinOption(key: kOptionRemovePresetPasswordWarning) !=
+        'N') {
+      return;
+    }
+    final isPreset = await bind.isPresetPassword();
+    if (mounted && isPreset) setState(() => _show = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_show) return const SizedBox.shrink();
+    final p = UuPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: BoxDecoration(
+        color: p.warning.withOpacity(0.10),
+        borderRadius: UuTheme.borderRadiusContainer,
+        border: Border.all(color: p.warning.withOpacity(0.32)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.shield_outlined, size: 16, color: p.warning),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${translate("Security Alert")}：'
+              '${translate("preset_password_warning")}',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, color: p.textPrimary),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _UuTipBannerState extends State<UuTipBanner> {
   /// 用户点过“稍后”后本次运行内不再提示更新
   bool _updateDismissed = false;

@@ -252,6 +252,11 @@ class _UuHomePageState extends State<UuHomePage>
               children: [
                 // 安装 / 更新 / 系统错误提示（旧首页有，这里不能丢）
                 const UuTipBanner(),
+                // 预设密码安全告警（自定义客户端常见，旧首页在左侧栏顶部）
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(24, 12, 24, 0),
+                  child: UuPresetPasswordWarning(),
+                ),
                 const Padding(
                   padding: EdgeInsets.fromLTRB(24, 20, 24, 0),
                   child: Align(
