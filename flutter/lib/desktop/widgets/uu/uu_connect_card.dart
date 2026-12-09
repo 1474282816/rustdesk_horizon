@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
+import 'package:flutter_hbb/common/widgets/autocomplete.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:get/get.dart';
 
 /// UU 风格连接卡片：输入对方 ID 发起连接。
@@ -20,9 +22,15 @@ class _UuConnectCardState extends State<UuConnectCard> {
   final _idController = IDTextEditingController();
   final _focusNode = FocusNode();
 
+  /// 历史设备联想。和旧连接页用同一套数据源与组件。
+  final _allPeersLoader = AllPeersLoader();
+  Iterable<Peer> _autocompleteOpts = const Iterable<Peer>.empty();
+
   @override
   void initState() {
     super.initState();
+    _allPeersLoader.init(setState);
+    _focusNode.addListener(_onFocusChanged);
     // 挂到 Get 上，`connect()` 内部会通过 Get.find 回填格式化后的 ID
     if (!Get.isRegistered<IDTextEditingController>()) {
       Get.put<IDTextEditingController>(_idController);
@@ -39,6 +47,8 @@ class _UuConnectCardState extends State<UuConnectCard> {
 
   @override
   void dispose() {
+    _allPeersLoader.clear();
+    _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
     if (Get.isRegistered<IDTextEditingController>() &&
         identical(Get.find<IDTextEditingController>(), _idController)) {
@@ -46,6 +56,29 @@ class _UuConnectCardState extends State<UuConnectCard> {
     }
     _idController.dispose();
     super.dispose();
+  }
+
+  void _onFocusChanged() {
+    if (_focusNode.hasFocus && _allPeersLoader.needLoad) {
+      _allPeersLoader.getAllPeers();
+    }
+  }
+
+  /// 和旧连接页同样的匹配规则：ID / 用户名 / 主机名 / 别名
+  Iterable<Peer> _optionsFor(String text) {
+    if (text.isEmpty) return const Iterable<Peer>.empty();
+    if (_allPeersLoader.peers.isEmpty && !_allPeersLoader.isPeersLoaded) {
+      return _autocompleteOpts = [Peer.fromJson({'id': ''})];
+    }
+    final needle = text.replaceAll(' ', '').toLowerCase();
+    _autocompleteOpts = _allPeersLoader.peers
+        .where((p) =>
+            p.id.toLowerCase().contains(needle) ||
+            p.username.toLowerCase().contains(needle) ||
+            p.hostname.toLowerCase().contains(needle) ||
+            p.alias.toLowerCase().contains(needle))
+        .toList();
+    return _autocompleteOpts;
   }
 
   void _connect(
@@ -133,26 +166,141 @@ class _UuConnectCardState extends State<UuConnectCard> {
     final p = UuPalette.of(context);
     return SizedBox(
       height: 44,
-      child: TextField(
-        controller: _idController,
+      child: RawAutocomplete<Peer>(
+        optionsBuilder: (v) => _optionsFor(v.text),
         focusNode: _focusNode,
-        autocorrect: false,
-        enableSuggestions: false,
-        keyboardType: TextInputType.visiblePassword,
-        maxLines: 1,
-        inputFormatters: [IDTextInputFormatter()],
-        style: TextStyle(fontSize: UuTheme.fontBody, color: p.textPrimary),
-        cursorColor: p.brand,
-        decoration: InputDecoration(
-          hintText: '输入对方 ID',
-          prefixIcon: Icon(Icons.computer_outlined,
-              size: 18, color: p.textTertiary),
-          prefixIconConstraints: const BoxConstraints(minWidth: 38),
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        textEditingController: _idController,
+        displayStringForOption: (peer) => formatID(peer.id),
+        fieldViewBuilder: (context, controller, focusNode, onSubmitted) {
+          return TextField(
+            controller: controller,
+            focusNode: focusNode,
+            autocorrect: false,
+            enableSuggestions: false,
+            keyboardType: TextInputType.visiblePassword,
+            maxLines: 1,
+            inputFormatters: [IDTextInputFormatter()],
+            style: TextStyle(fontSize: UuTheme.fontBody, color: p.textPrimary),
+            cursorColor: p.brand,
+            decoration: InputDecoration(
+              hintText: '输入对方 ID',
+              prefixIcon: Icon(Icons.computer_outlined,
+                  size: 18, color: p.textTertiary),
+              prefixIconConstraints: const BoxConstraints(minWidth: 38),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            ),
+            onSubmitted: (_) => _connect(),
+          ).workaroundFreezeLinuxMint();
+        },
+        onSelected: (peer) {
+          if (peer.id.isEmpty) return;
+          _idController.id = peer.id;
+          FocusScope.of(context).unfocus();
+        },
+        optionsViewBuilder: (context, onSelected, options) {
+          return _buildOptions(context, onSelected, options);
+        },
+      ),
+    );
+  }
+
+  /// 联想下拉：样式跟连接卡片一致（白底/深色底 + 圆角 + 阴影）
+  Widget _buildOptions(BuildContext context,
+      AutocompleteOnSelected<Peer> onSelected, Iterable<Peer> options) {
+    final p = UuPalette.of(context);
+    final list = options.toList();
+    // 加载中的占位项：id 为空，只显示转圈
+    final isLoading =
+        list.length == 1 && list.first.id.isEmpty && !_allPeersLoader.isPeersLoaded;
+    final height = isLoading ? 72.0 : (list.length * 44.0).clamp(0, 220).toDouble();
+    return Align(
+      alignment: Alignment.topLeft,
+      // RawAutocomplete 已经把下拉放在输入框正下方，这里不再额外偏移
+      child: Material(
+          color: Colors.transparent,
+          child: Container(
+            width: 360,
+            height: height,
+            decoration: BoxDecoration(
+              color: p.panel,
+              borderRadius: UuTheme.borderRadiusContainer,
+              border: Border.all(color: p.borderLight),
+              boxShadow: UuTheme.popoverShadow,
+            ),
+            child: isLoading
+                ? Center(
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: p.brand),
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    itemCount: list.length,
+                    itemBuilder: (context, i) {
+                      final peer = list[i];
+                      final name = [
+                        if (peer.username.isNotEmpty) peer.username,
+                        if (peer.hostname.isNotEmpty) peer.hostname,
+                      ].join('@');
+                      return InkWell(
+                        onTap: () => onSelected(peer),
+                        child: Container(
+                          height: 44,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Row(
+                            children: [
+                              Icon(Icons.computer_outlined,
+                                  size: 16, color: p.textTertiary),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text(
+                                      peer.alias.isEmpty
+                                          ? formatID(peer.id)
+                                          : peer.alias,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 13, color: p.textPrimary),
+                                    ),
+                                    if (peer.alias.isNotEmpty || name.isNotEmpty)
+                                      Text(
+                                        peer.alias.isNotEmpty
+                                            ? formatID(peer.id)
+                                            : name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            color: p.textTertiary),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color:
+                                      peer.online ? p.success : p.offline,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
         ),
-        onSubmitted: (_) => _connect(),
-      ).workaroundFreezeLinuxMint(),
     );
   }
 

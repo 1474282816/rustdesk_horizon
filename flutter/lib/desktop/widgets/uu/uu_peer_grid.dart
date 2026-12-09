@@ -30,6 +30,9 @@ class UuPeerGrid extends StatefulWidget {
 }
 
 class _UuPeerGridState extends State<UuPeerGrid> {
+  /// 首帧还没拿到数据时为 true，避免直接闪一下“无设备”空状态
+  bool _loading = true;
+
   Peers get _model {
     switch (widget.tab) {
       case PeerTabIndex.recent:
@@ -50,6 +53,10 @@ class _UuPeerGridState extends State<UuPeerGrid> {
     super.initState();
     _model.addListener(_onModelChanged);
     _load();
+    // 加载请求是异步的，给一个短窗口期；期间仍为空就显示加载态
+    Future.delayed(const Duration(milliseconds: 400), () {
+      if (mounted && _loading) setState(() => _loading = false);
+    });
   }
 
   @override
@@ -92,7 +99,11 @@ class _UuPeerGridState extends State<UuPeerGrid> {
   }
 
   void _onModelChanged() {
-    if (mounted) setState(() {});
+    if (mounted) {
+      setState(() {
+        if (_model.peers.isNotEmpty) _loading = false;
+      });
+    }
   }
 
   void _load() {
@@ -129,6 +140,7 @@ class _UuPeerGridState extends State<UuPeerGrid> {
   Widget build(BuildContext context) {
     final peers = _peers;
     if (peers.isEmpty) {
+      if (_loading) return _loadingState(context);
       return _emptyState(context);
     }
     return GridView.builder(
@@ -184,6 +196,20 @@ class _UuPeerGridState extends State<UuPeerGrid> {
             style: TextStyle(fontSize: UuTheme.fontBody, color: p.textTertiary),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _loadingState(BuildContext context) {
+    final p = UuPalette.of(context);
+    return Center(
+      child: SizedBox(
+        width: 20,
+        height: 20,
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          color: p.brand,
+        ),
       ),
     );
   }

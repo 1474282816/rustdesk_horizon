@@ -4,6 +4,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/common/widgets/peer_card.dart' show TagPainter;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -39,6 +40,12 @@ class UuPeerCard extends StatefulWidget {
 class _UuPeerCardState extends State<UuPeerCard> {
   bool _hovering = false;
 
+  /// 地址簿标签色条。旧卡片在右上角画一串半圆色块，这里沿用同一个 painter。
+  List<Color> get _tagColors => widget.peer.tags
+      .take(25)
+      .map((e) => gFFI.abModel.getCurrentAbTagColor(e))
+      .toList();
+
   String get _title =>
       widget.peer.alias.isNotEmpty ? widget.peer.alias : formatID(widget.peer.id);
 
@@ -72,27 +79,51 @@ class _UuPeerCardState extends State<UuPeerCard> {
       onExit: (_) => setState(() => _hovering = false),
       child: GestureDetector(
         onDoubleTap: widget.onConnect,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          height: 104,
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          decoration: BoxDecoration(
-            color: p.panel,
-            borderRadius: UuTheme.borderRadiusContainer,
-            border: Border.all(
-              color: _hovering ? p.brandBorder : p.borderLight,
+        child: Stack(
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              height: 104,
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              decoration: BoxDecoration(
+                color: p.panel,
+                borderRadius: UuTheme.borderRadiusContainer,
+                border: Border.all(
+                  color: _hovering ? p.brandBorder : p.borderLight,
+                ),
+                boxShadow: _hovering
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.08),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: _buildBody(context, p),
             ),
-            boxShadow: _hovering
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.08),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Column(
+            // 标签色条：贴在卡片右上角，和旧卡片位置一致
+            if (_tagColors.isNotEmpty)
+              Positioned(
+                top: 6,
+                right: 10,
+                child: Tooltip(
+                  message:
+                      '${translate('Tags')}: ${widget.peer.tags.join(', ')}',
+                  child: CustomPaint(
+                    painter: TagPainter(radius: 3, colors: _tagColors),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context, UuPalette p) {
+    return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
@@ -153,10 +184,7 @@ class _UuPeerCardState extends State<UuPeerCard> {
                 ],
               ),
             ],
-          ),
-        ),
-      ),
-    );
+          );
   }
 
   Widget _statusDot(UuPalette p) {
