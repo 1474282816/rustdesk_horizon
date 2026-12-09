@@ -588,17 +588,31 @@ fn run(vs: VideoService) -> ResultType<()> {
         log::info!("disable dxgi with option, fall back to gdi");
         c.set_gdi();
     }
-    // Force GDI capture for virtual displays to avoid DXGI Desktop Duplication
-    // interfering with DWM cursor rendering on physical displays.
-    // Also disable CAPTUREBLT which causes cursor flickering via GDI too.
+    // 虚拟屏原本被强制走 GDI，理由是 "DXGI Desktop Duplication 会干扰物理屏的
+    // DWM 光标渲染，导致物理屏上光标闪烁"。但超级屏场景下物理屏已经被隐藏
+    // （0x0 + 移出桌面），根本没人看得到那个"闪烁"，继续用 GDI 只是把
+    // GPU 采集降级成 CPU BitBlt —— 3120x2080 这种尺寸下这就是十几帧的来源。
+    //
+    // 所以：只有"物理屏还亮着"时才退回 GDI；物理屏已隐藏时走 DXGI。
     #[cfg(windows)]
     if c.is_virtual_display {
-        if !c.is_gdi() {
-            log::info!("Virtual display idx={}, forcing GDI capture to avoid cursor flickering on physical displays", display_idx);
-            c.set_gdi();
+        let physical_hidden = crate::platform::has_hidden_physical_displays();
+        if physical_hidden {
+            log::info!(
+                "Virtual display idx={}, physical displays hidden, keep DXGI capture (gdi={})",
+                display_idx,
+                c.is_gdi()
+            );
+            // CAPTUREBLT 仍然关掉：GDI 兜底路径下它会抓进分层窗口，也拖慢 BitBlt
+            c.cancel_captureblt();
+        } else {
+            if !c.is_gdi() {
+                log::info!("Virtual display idx={}, forcing GDI capture to avoid cursor flickering on physical displays", display_idx);
+                c.set_gdi();
+            }
+            c.cancel_captureblt();
+            log::info!("Virtual display idx={}, disabled CAPTUREBLT", display_idx);
         }
-        c.cancel_captureblt();
-        log::info!("Virtual display idx={}, disabled CAPTUREBLT", display_idx);
     }
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     let mut spf = video_qos.spf();

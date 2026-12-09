@@ -3008,6 +3008,28 @@ fn clear_persist() {
     }
 }
 
+/// 当前是否有物理屏正被超级屏隐藏（0x0 + 移出桌面）。
+///
+/// 采集层用它决定能不能放心走 DXGI：强制 GDI 的唯一理由是
+/// "DXGI Desktop Duplication 会干扰物理屏的 DWM 光标渲染"，
+/// 物理屏已经隐藏时这个顾虑不存在，用 GDI 只是白白丢掉 GPU 采集性能。
+#[cfg(windows)]
+pub fn has_hidden_physical_displays() -> bool {
+    let path = hidden_persist_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    // 记录属于已经死掉的进程说明是崩溃残留，不代表当前有屏被隐藏
+    if let Some(owner) = text.lines().next().and_then(|l| l.strip_prefix("pid=")) {
+        if let Ok(pid) = owner.trim().parse::<u32>() {
+            if pid != std::process::id() && !is_pid_alive(pid) {
+                return false;
+            }
+        }
+    }
+    text.lines().any(|l| !l.trim().is_empty() && !l.starts_with("pid="))
+}
+
 /// 服务启动时调用：如果上次是被强杀/崩溃退出，这里把物理屏放回来。
 ///
 /// 如果没有落盘文件但仍然存在 0x0 的显示器（老版本遗留），按该屏支持的最大模式恢复。
