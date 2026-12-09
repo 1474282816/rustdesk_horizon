@@ -588,31 +588,29 @@ fn run(vs: VideoService) -> ResultType<()> {
         log::info!("disable dxgi with option, fall back to gdi");
         c.set_gdi();
     }
-    // 虚拟屏原本被强制走 GDI，理由是 "DXGI Desktop Duplication 会干扰物理屏的
-    // DWM 光标渲染，导致物理屏上光标闪烁"。但超级屏场景下物理屏已经被隐藏
-    // （0x0 + 移出桌面），根本没人看得到那个"闪烁"，继续用 GDI 只是把
-    // GPU 采集降级成 CPU BitBlt —— 3120x2080 这种尺寸下这就是十几帧的来源。
+    // 虚拟屏必须走 GDI，且关掉 CAPTUREBLT。两个理由：
     //
-    // 所以：只有"物理屏还亮着"时才退回 GDI；物理屏已隐藏时走 DXGI。
+    // 1) **光标**：IddCx 驱动没有实现 EVT_IDD_CX_MONITOR_SETUP_HARDWARE_CURSOR，
+    //    Windows 只能用软件光标把指针画进桌面。DXGI Desktop Duplication 抓的是
+    //    合成后的最终画面，会把光标一起抓进去 → 客户端再叠一个远端光标就是两个鼠标。
+    //    GDI + SRCCOPY（不带 CAPTUREBLT）不会抓光标，实测抓帧中心区域确认无光标。
+    //
+    // 2) **性能**：实测 3120x2080 下 GDI 单帧 18.2ms（理论上限 55fps），
+    //    DXGI 单帧 6.25ms（160fps）。55fps 已远超客户端默认上限 30fps，
+    //    用 DXGI 换来的额外吞吐在 30fps 封顶下没有收益，反而引入光标问题。
+    //
+    // 另外 CAPTUREBLT 本身也会导致物理屏光标闪烁，所以无论如何都要关掉。
     #[cfg(windows)]
     if c.is_virtual_display {
-        let physical_hidden = crate::platform::has_hidden_physical_displays();
-        if physical_hidden {
+        if !c.is_gdi() {
             log::info!(
-                "Virtual display idx={}, physical displays hidden, keep DXGI capture (gdi={})",
-                display_idx,
-                c.is_gdi()
+                "Virtual display idx={}, forcing GDI capture (DXGI would embed the software cursor)",
+                display_idx
             );
-            // CAPTUREBLT 仍然关掉：GDI 兜底路径下它会抓进分层窗口，也拖慢 BitBlt
-            c.cancel_captureblt();
-        } else {
-            if !c.is_gdi() {
-                log::info!("Virtual display idx={}, forcing GDI capture to avoid cursor flickering on physical displays", display_idx);
-                c.set_gdi();
-            }
-            c.cancel_captureblt();
-            log::info!("Virtual display idx={}, disabled CAPTUREBLT", display_idx);
+            c.set_gdi();
         }
+        c.cancel_captureblt();
+        log::info!("Virtual display idx={}, disabled CAPTUREBLT", display_idx);
     }
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     let mut spf = video_qos.spf();

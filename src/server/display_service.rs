@@ -175,28 +175,19 @@ pub fn capture_cursor_embedded() -> bool {
 
 /// 判断"这块屏的采集结果里是否已经包含鼠标光标"。
 ///
-/// 两个来源：
-/// 1. 采集后端自己报告光标内嵌（X11 的某些实现）
-/// 2. 这块屏是 IDD 虚拟屏 —— IddCx 驱动没有实现
-///    EVT_IDD_CX_MONITOR_SETUP_HARDWARE_CURSOR，Windows 只能用软件光标
-///    把指针画进桌面画面，DXGI / GDI 采集都会带上它。
+/// 目前只有采集后端自己的判断（X11 的某些实现会内嵌光标）。
 ///
-/// 第 2 点必须如实上报，否则客户端会在已经"烧着光标"的画面上再叠一个
-/// 远端光标，用户就会看到两个鼠标、其中一个还带网络延迟。
+/// 注意：Windows 的 IDD 虚拟屏**不能**简单当成"光标已内嵌"。
+/// 虽然 IddCx 驱动没实现硬件光标回调、Windows 会把软件光标画进桌面，
+/// 但我们强制虚拟屏走 GDI + SRCCOPY（不带 CAPTUREBLT），
+/// 这条路抓不到光标，所以画面里是没有光标的，必须如实报 false，
+/// 否则客户端会隐藏本地光标、只剩一个随网络延迟走的远端光标。
+///
+/// 换句话说：是否内嵌取决于**采集方式**，不是取决于"是不是虚拟屏"。
+/// 如果以后有人把虚拟屏改回 DXGI，这里要跟着改回 true。
 #[inline]
-pub fn is_cursor_embedded_for_display(display_name: &str) -> bool {
-    if capture_cursor_embedded() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        if !display_name.is_empty()
-            && crate::virtual_display_manager::rustdesk_idd::is_idd_display(display_name)
-        {
-            return true;
-        }
-    }
-    false
+pub fn is_cursor_embedded_for_display(_display_name: &str) -> bool {
+    capture_cursor_embedded()
 }
 
 #[inline]
@@ -709,18 +700,22 @@ mod tests {
     }
 
     #[test]
-    fn virtual_display_reports_cursor_embedded() {
-        // IddCx 驱动没有硬件光标回调，Windows 只能把光标画进画面；
-        // 采集层必须如实上报，否则客户端会再画一个远端光标 → 两个鼠标。
-        // 这里只验证函数契约：空名字不算，非虚拟屏也不凭空算。
-        assert!(
-            !is_cursor_embedded_for_display(""),
-            "empty display name must not be reported as cursor-embedded"
-        );
-        // 真实虚拟屏判断依赖系统枚举，单测里不构造，靠真机验证。
-        // 至少要保证：这个函数在非 Windows / 非虚拟屏时不会误报。
+    fn cursor_embedded_follows_capture_backend_only() {
+        // 虚拟屏走 GDI + SRCCOPY，画面里不含光标，所以这里必须报 false。
+        // 不能因为"是 IDD 虚拟屏"就报 true —— 那会让客户端隐藏本地光标，
+        // 用户看到的光标就只剩画面外那个（而且它还随网络延迟走）。
         #[cfg(not(windows))]
-        assert!(!is_cursor_embedded_for_display("\\\\.\\DISPLAY1"));
+        {
+            assert!(!is_cursor_embedded_for_display("\\\\.\\DISPLAY1"));
+            assert!(!is_cursor_embedded_for_display(""));
+        }
+        // Windows 上返回值完全来自 scrap::is_cursor_embedded()（恒 false），
+        // 这里只断言"不会因为传了虚拟屏名字就凭空变 true"。
+        assert_eq!(
+            is_cursor_embedded_for_display("\\\\.\\DISPLAY99"),
+            capture_cursor_embedded(),
+            "cursor_embedded must follow the capture backend, not the display kind"
+        );
     }
 
     #[test]
