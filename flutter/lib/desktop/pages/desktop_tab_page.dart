@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_shell.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_title_bar.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
@@ -40,6 +43,16 @@ class DesktopTabPage extends StatefulWidget {
 class _DesktopTabPageState extends State<DesktopTabPage> {
   final tabController = DesktopTabController(tabType: DesktopTabType.main);
 
+  /// 是否使用 UU 风格布局（可用本地选项 `uu-layout = N` 关闭）
+  late final bool useUuLayout = _resolveUuLayout();
+
+  static bool _resolveUuLayout() {
+    if (isMacOS || isWeb || kUseCompatibleUiMode) return false;
+    // 被控端只显示本机信息，套侧栏布局没有意义
+    if (bind.isIncomingOnly()) return false;
+    return bind.mainGetLocalOption(key: kOptionUuLayout) != 'N';
+  }
+
   _DesktopTabPageState() {
     RemoteCountState.init();
     Get.put<DesktopTabController>(tabController);
@@ -49,9 +62,11 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
         selectedIcon: Icons.home_sharp,
         unselectedIcon: Icons.home_outlined,
         closable: false,
-        page: DesktopHomePage(
-          key: const ValueKey(kTabLabelHomePage),
-        )));
+        page: useUuLayout
+            ? const UuHomePage(key: ValueKey(kTabLabelHomePage))
+            : DesktopHomePage(
+                key: const ValueKey(kTabLabelHomePage),
+              )));
     if (bind.isIncomingOnly()) {
       tabController.onSelected = (key) {
         if (key == kTabLabelHomePage) {
@@ -93,9 +108,20 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
   Widget build(BuildContext context) {
     final tabWidget = Container(
         child: Scaffold(
-            backgroundColor: Theme.of(context).colorScheme.surface,
+            backgroundColor: useUuLayout
+                ? UuTheme.windowBg
+                : Theme.of(context).colorScheme.surface,
             body: DesktopTab(
               controller: tabController,
+              barBuilder: useUuLayout
+                  ? () => UuTitleBar(controller: tabController)
+                  : null,
+              pageViewBuilder: useUuLayout
+                  ? (pageView) => UuShell(
+                        pageView: pageView,
+                        controller: tabController,
+                      )
+                  : null,
               tail: Offstage(
                 offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
                 child: ActionIcon(
