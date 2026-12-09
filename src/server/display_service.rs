@@ -175,19 +175,37 @@ pub fn capture_cursor_embedded() -> bool {
 
 /// 判断"这块屏的采集结果里是否已经包含鼠标光标"。
 ///
-/// 目前只有采集后端自己的判断（X11 的某些实现会内嵌光标）。
+/// 采集后端自己的判断（X11 的某些实现会内嵌光标）优先。
 ///
-/// 注意：Windows 的 IDD 虚拟屏**不能**简单当成"光标已内嵌"。
-/// 虽然 IddCx 驱动没实现硬件光标回调、Windows 会把软件光标画进桌面，
-/// 但我们强制虚拟屏走 GDI + SRCCOPY（不带 CAPTUREBLT），
-/// 这条路抓不到光标，所以画面里是没有光标的，必须如实报 false，
-/// 否则客户端会隐藏本地光标、只剩一个随网络延迟走的远端光标。
+/// Windows 上的虚拟屏要额外看一层：超级屏激活时会调用
+/// `platform::hide_system_cursor()` 把系统光标换成全透明，此时 DXGI 抓到的画面
+/// 里没有光标，必须报 **false**，客户端才会显示本地光标（零延迟）。
 ///
-/// 换句话说：是否内嵌取决于**采集方式**，不是取决于"是不是虚拟屏"。
-/// 如果以后有人把虚拟屏改回 DXGI，这里要跟着改回 true。
+/// 反过来，如果光标隐藏失败、采集退回 GDI，GDI + SRCCOPY 也不抓光标，
+/// 同样报 false。所以这里结论是：**虚拟屏一律 false**，
+/// 唯一要小心的是别在"光标还在画面里"的情况下报 false —— 那才会出现两个鼠标。
 #[inline]
-pub fn is_cursor_embedded_for_display(_display_name: &str) -> bool {
-    capture_cursor_embedded()
+pub fn is_cursor_embedded_for_display(display_name: &str) -> bool {
+    if capture_cursor_embedded() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // 虚拟屏：正常情况下光标已经被隐藏，画面里没有光标 -> false。
+        // 如果因为某种原因没隐藏成功，采集层会退回 GDI（也不抓光标）-> 仍 false。
+        // 但为了让"万一"不变成两个鼠标，这里检查一下实际状态并记日志。
+        if !display_name.is_empty()
+            && crate::virtual_display_manager::rustdesk_idd::is_idd_display(display_name)
+            && !crate::platform::is_system_cursor_hidden()
+        {
+            log::debug!(
+                "super screen: virtual display '{}' captured without cursor hiding; \
+                 capture side must be GDI",
+                display_name
+            );
+        }
+    }
+    false
 }
 
 #[inline]
@@ -201,6 +219,9 @@ pub fn new() -> GenericService {
     // 上一次可能是被强杀/崩溃退出的：如果超级屏把物理屏关掉了，这里先恢复回来
     #[cfg(windows)]
     crate::platform::recover_hidden_displays_on_startup();
+    // 同理：如果上次系统光标被换成透明了，这里也恢复
+    #[cfg(windows)]
+    crate::platform::recover_system_cursor_on_startup();
     let svc = EmptyExtraFieldService::new(NAME.to_owned(), true);
     GenericService::run(&svc.clone(), run);
     svc.sp
@@ -700,21 +721,21 @@ mod tests {
     }
 
     #[test]
-    fn cursor_embedded_follows_capture_backend_only() {
-        // 虚拟屏走 GDI + SRCCOPY，画面里不含光标，所以这里必须报 false。
-        // 不能因为"是 IDD 虚拟屏"就报 true —— 那会让客户端隐藏本地光标，
-        // 用户看到的光标就只剩画面外那个（而且它还随网络延迟走）。
+    fn cursor_embedded_is_false_for_virtual_display() {
+        // 虚拟屏无论走 DXGI（光标已隐藏）还是 GDI（不抓光标），画面里都没有光标，
+        // 所以必须报 false，客户端才会画本地光标（零延迟）。
+        // 报 true 会让客户端隐藏本地光标，只显示画面里那个 —— 那个随网络延迟走。
         #[cfg(not(windows))]
         {
             assert!(!is_cursor_embedded_for_display("\\\\.\\DISPLAY1"));
             assert!(!is_cursor_embedded_for_display(""));
         }
-        // Windows 上返回值完全来自 scrap::is_cursor_embedded()（恒 false），
-        // 这里只断言"不会因为传了虚拟屏名字就凭空变 true"。
+        // Windows 上 scrap::is_cursor_embedded() 恒 false，
+        // 虚拟屏分支也返回 false，所以整体必须等于采集后端的判断。
         assert_eq!(
             is_cursor_embedded_for_display("\\\\.\\DISPLAY99"),
             capture_cursor_embedded(),
-            "cursor_embedded must follow the capture backend, not the display kind"
+            "virtual display must never be reported as cursor-embedded"
         );
     }
 

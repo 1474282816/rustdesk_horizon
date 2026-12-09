@@ -588,29 +588,39 @@ fn run(vs: VideoService) -> ResultType<()> {
         log::info!("disable dxgi with option, fall back to gdi");
         c.set_gdi();
     }
-    // 虚拟屏必须走 GDI，且关掉 CAPTUREBLT。两个理由：
+    // 虚拟屏的采集方式取决于「系统光标是否已经隐藏」：
     //
-    // 1) **光标**：IddCx 驱动没有实现 EVT_IDD_CX_MONITOR_SETUP_HARDWARE_CURSOR，
-    //    Windows 只能用软件光标把指针画进桌面。DXGI Desktop Duplication 抓的是
-    //    合成后的最终画面，会把光标一起抓进去 → 客户端再叠一个远端光标就是两个鼠标。
-    //    GDI + SRCCOPY（不带 CAPTUREBLT）不会抓光标，实测抓帧中心区域确认无光标。
+    // **光标已隐藏**（超级屏激活时由 hide_system_cursor() 换成全透明）：
+    //   走 DXGI。实测 3120x2080 单帧 6.25ms（160fps），而画面里不含光标，
+    //   客户端显示本地光标 → 零延迟 + 高帧率，和 UU 远程一致。
     //
-    // 2) **性能**：实测 3120x2080 下 GDI 单帧 18.2ms（理论上限 55fps），
-    //    DXGI 单帧 6.25ms（160fps）。55fps 已远超客户端默认上限 30fps，
-    //    用 DXGI 换来的额外吞吐在 30fps 封顶下没有收益，反而引入光标问题。
+    // **光标还亮着**（隐藏失败 / 非超级屏场景）：
+    //   退回 GDI + SRCCOPY（不带 CAPTUREBLT）。这条路不抓光标，
+    //   但 3120x2080 单帧 44ms，上限只有 18.6fps —— 属于兜底，不是首选。
     //
-    // 另外 CAPTUREBLT 本身也会导致物理屏光标闪烁，所以无论如何都要关掉。
+    // 背景：IddCx 驱动没实现 EVT_IDD_CX_MONITOR_SETUP_HARDWARE_CURSOR，
+    // Windows 只能用软件光标把指针画进桌面，DXGI 会把它一起抓走。
     #[cfg(windows)]
     if c.is_virtual_display {
-        if !c.is_gdi() {
+        let cursor_hidden = crate::platform::is_system_cursor_hidden();
+        if cursor_hidden {
             log::info!(
-                "Virtual display idx={}, forcing GDI capture (DXGI would embed the software cursor)",
-                display_idx
+                "Virtual display idx={}, cursor hidden, using DXGI capture (gdi={})",
+                display_idx,
+                c.is_gdi()
             );
-            c.set_gdi();
+            c.cancel_captureblt();
+        } else {
+            if !c.is_gdi() {
+                log::info!(
+                    "Virtual display idx={}, cursor visible, falling back to GDI capture",
+                    display_idx
+                );
+                c.set_gdi();
+            }
+            c.cancel_captureblt();
+            log::info!("Virtual display idx={}, disabled CAPTUREBLT", display_idx);
         }
-        c.cancel_captureblt();
-        log::info!("Virtual display idx={}, disabled CAPTUREBLT", display_idx);
     }
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     let mut spf = video_qos.spf();

@@ -3008,6 +3008,168 @@ fn clear_persist() {
     }
 }
 
+// =========================================================================
+// 系统光标隐藏（超级屏专用）
+//
+// 为什么需要：RustDeskIddDriver 没有实现 EVT_IDD_CX_MONITOR_SETUP_HARDWARE_CURSOR，
+// Windows 只能用软件光标把指针画进虚拟屏画面。DXGI Desktop Duplication 抓的是
+// 合成后的最终画面，光标会被一起抓进去 —— 客户端再画一个就是两个鼠标。
+//
+// GDI 虽然不抓光标，但 3120x2080 单帧 BitBlt 要 44ms（上限 18.6fps），撑不住 30 帧。
+// DXGI 单帧 6.25ms（160fps）。
+//
+// 所以正确做法是：走 DXGI，同时把系统光标换成透明 → 画面里没有光标 →
+// 客户端显示本地光标（零延迟）。这和 UU 远程的做法一致。
+// =========================================================================
+
+#[cfg(windows)]
+fn cursor_hidden_marker_path() -> std::path::PathBuf {
+    let base = std::env::var("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("C:\\ProgramData"));
+    base.join("RustDesk").join("super_screen_cursor_hidden.txt")
+}
+
+// OCR_* 常量 winapi 没导出，按 Windows 头文件定义写死
+#[cfg(windows)]
+const OCR_IDS: [u32; 14] = [
+    32512, // OCR_NORMAL
+    32513, // OCR_IBEAM
+    32514, // OCR_WAIT
+    32515, // OCR_CROSS
+    32516, // OCR_UP
+    32642, // OCR_SIZENWSE
+    32643, // OCR_SIZENESW
+    32644, // OCR_SIZEWE
+    32645, // OCR_SIZENS
+    32646, // OCR_SIZEALL
+    32648, // OCR_NO
+    32649, // OCR_HAND
+    32650, // OCR_APPSTARTING
+    32651, // OCR_HELP
+];
+
+/// 把系统光标换成 1x1 全透明，使 DXGI 采集到的画面里不含光标。
+///
+/// 失败时返回 false 并由调用方降级（继续用 GDI）。成功时落盘一个标记文件，
+/// 进程被强杀后下次启动能恢复光标。
+#[cfg(windows)]
+pub fn hide_system_cursor() -> bool {
+    unsafe {
+        use winapi::um::wingdi::{CreateBitmap, DeleteObject};
+        use winapi::um::winuser::{CreateIconIndirect, DestroyCursor, SetSystemCursor, ICONINFO};
+
+        // 32bpp 颜色位图 1x1 全 0（黑色，反正会被 mask 抹掉）
+        let color = CreateBitmap(1, 1, 1, 32, std::ptr::null());
+        // AND mask 全 1 = 完全透明
+        let mask_bits = [0xFFu8; 4];
+        let mask = CreateBitmap(1, 1, 1, 1, mask_bits.as_ptr() as _);
+        if color.is_null() || mask.is_null() {
+            if !color.is_null() {
+                DeleteObject(color as _);
+            }
+            if !mask.is_null() {
+                DeleteObject(mask as _);
+            }
+            log::warn!("super screen: create transparent cursor failed");
+            return false;
+        }
+        let mut ii: ICONINFO = std::mem::zeroed();
+        ii.fIcon = 0; // 0 = cursor
+        ii.hbmMask = mask;
+        ii.hbmColor = color;
+        let hcur = CreateIconIndirect(&mut ii);
+        DeleteObject(color as _);
+        DeleteObject(mask as _);
+        if hcur.is_null() {
+            log::warn!("super screen: CreateIconIndirect failed");
+            return false;
+        }
+        let mut ok = true;
+        for id in OCR_IDS {
+            // SetSystemCursor 会接管句柄，每个 id 需要独立副本
+            let copy = winapi::um::winuser::CopyIcon(hcur);
+            if copy.is_null() || SetSystemCursor(copy, id) == 0 {
+                ok = false;
+            }
+        }
+        DestroyCursor(hcur);
+        if ok {
+            // 落盘标记：进程被强杀时下次启动恢复
+            let path = cursor_hidden_marker_path();
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).ok();
+            }
+            if let Err(e) = std::fs::write(&path, format!("pid={}", std::process::id())) {
+                log::warn!("super screen: persist cursor-hidden marker failed: {}", e);
+            }
+            log::info!("super screen: system cursor hidden");
+        } else {
+            log::warn!("super screen: hide system cursor partially failed");
+        }
+        ok
+    }
+}
+
+/// 从注册表重载光标方案，把系统光标恢复成用户原来的样子。
+#[cfg(windows)]
+pub fn restore_system_cursor() {
+    unsafe {
+        use winapi::um::winuser::{SystemParametersInfoW, SPI_SETCURSORS};
+        SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0);
+    }
+    let path = cursor_hidden_marker_path();
+    if path.exists() {
+        std::fs::remove_file(&path).ok();
+    }
+    log::info!("super screen: system cursor restored");
+}
+
+/// 服务启动时调用：上次光标隐藏后进程被强杀，这里恢复。
+#[cfg(windows)]
+pub fn recover_system_cursor_on_startup() {
+    let path = cursor_hidden_marker_path();
+    if !path.exists() {
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if let Some(owner) = text.lines().next().and_then(|l| l.strip_prefix("pid=")) {
+        if let Ok(pid) = owner.trim().parse::<u32>() {
+            if pid != std::process::id() && is_pid_alive(pid) {
+                // 属于正在运行的会话，不动
+                return;
+            }
+        }
+    }
+    log::warn!("super screen: found stale cursor-hidden marker, restoring system cursor");
+    unsafe {
+        use winapi::um::winuser::{SystemParametersInfoW, SPI_SETCURSORS};
+        SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0);
+    }
+    path.exists().then(|| std::fs::remove_file(&path).ok());
+}
+
+/// 当前系统光标是否处于"超级屏隐藏"状态（采集层据此选 DXGI / GDI）。
+#[cfg(windows)]
+pub fn is_system_cursor_hidden() -> bool {
+    let path = cursor_hidden_marker_path();
+    if !path.exists() {
+        return false;
+    }
+    // 记录属于已死进程说明是崩溃残留，不能当作"已隐藏"
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    if let Some(owner) = text.lines().next().and_then(|l| l.strip_prefix("pid=")) {
+        if let Ok(pid) = owner.trim().parse::<u32>() {
+            if pid != std::process::id() && !is_pid_alive(pid) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// 当前是否有物理屏正被超级屏隐藏（0x0 + 移出桌面）。
 ///
 /// 采集层用它决定能不能放心走 DXGI：强制 GDI 的唯一理由是

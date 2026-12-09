@@ -3954,6 +3954,16 @@ impl Connection {
             return;
         };
 
+        // 物理屏已经隐藏，没人看得到本地光标了。把系统光标换成全透明，
+        // 这样 DXGI 采集到的画面里不含光标，客户端显示自己的本地光标，
+        // 既拿到 DXGI 的高帧率，又只有一个零延迟的光标。
+        // 必须在 switch_display_to（重建采集）之前做，采集层要读这个状态。
+        if !crate::platform::hide_system_cursor() {
+            log::warn!(
+                "super screen: hide system cursor failed, capture will fall back to GDI (lower fps)"
+            );
+        }
+
         if let Some(server) = self.server.upgrade() {
             self.switch_display_to(idx, server);
         }
@@ -4022,6 +4032,9 @@ impl Connection {
                 log::warn!("super screen: restore primary failed: {}", e);
             }
         }
+        // 物理屏已经回来，把系统光标也还给用户。
+        // 放在最后做：拓扑回滚期间如果光标突然出现，可能又被 DXGI 抓进某一帧。
+        crate::platform::restore_system_cursor();
     }
 
     /// 按分辨率推一个缩放百分比：以 1600 逻辑像素宽为基准，按 25% 取整。
