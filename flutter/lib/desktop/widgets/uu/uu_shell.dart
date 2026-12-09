@@ -9,6 +9,7 @@ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_connect_card.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_peer_grid.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_sidebar.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_tip_banner.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
@@ -249,6 +250,8 @@ class _UuHomePageState extends State<UuHomePage>
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // 安装 / 更新 / 系统错误提示（旧首页有，这里不能丢）
+                const UuTipBanner(),
                 const Padding(
                   padding: EdgeInsets.fromLTRB(24, 20, 24, 0),
                   child: Align(

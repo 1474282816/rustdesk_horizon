@@ -52,6 +52,18 @@ class _UuPeerCardState extends State<UuPeerCard> {
     return name.isEmpty ? formatID(p.id) : name;
   }
 
+  /// 在线状态文案。
+  ///
+  /// 上游语言表里没有 "Online"/"Offline" 这两个 key（只有 tooltip 在用，
+  /// 英文环境下才碰巧能读），translate() 查不到会原样返回 key。
+  /// 这里检测到没翻译就退回中文，避免中文界面里露出英文。
+  String get _statusText {
+    final key = widget.peer.online ? 'Online' : 'Offline';
+    final t = translate(key);
+    if (t != key) return t;
+    return widget.peer.online ? '在线' : '离线';
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = UuPalette.of(context);
@@ -115,11 +127,20 @@ class _UuPeerCardState extends State<UuPeerCard> {
               const Spacer(),
               Row(
                 children: [
-                  Text(
-                    translate(widget.peer.online ? 'Online' : 'Offline'),
-                    style: TextStyle(
-                      fontSize: UuTheme.fontCaption,
-                      color: widget.peer.online ? p.success : p.textPlaceholder,
+                  // 上游语言表里没有 "Online"/"Offline" 这两个 key，
+                  // 直接显示会漏出英文；这里只用状态点 + 悬停提示，
+                  // 和旧卡片的 getOnline() 行为一致。
+                  Tooltip(
+                    message: translate(
+                        widget.peer.online ? 'Online' : 'Offline'),
+                    waitDuration: const Duration(seconds: 1),
+                    child: Text(
+                      _statusText,
+                      style: TextStyle(
+                        fontSize: UuTheme.fontCaption,
+                        color:
+                            widget.peer.online ? p.success : p.textPlaceholder,
+                      ),
                     ),
                   ),
                   const Spacer(),
@@ -224,7 +245,7 @@ class _UuPeerCardState extends State<UuPeerCard> {
       PopupMenuItem(
         value: 'copy',
         height: 34,
-        child: Text(translate('Copy ID'), style: style),
+        child: Text(_menuCopyText, style: style),
       ),
       PopupMenuItem(
         value: 'rename',
@@ -302,5 +323,12 @@ class _UuPeerCardState extends State<UuPeerCard> {
         widget.onRemove?.call();
         break;
     }
+  }
+
+  /// "Copy ID" 这个 key 上游语言表里没有，中文界面会漏英文，这里兜底
+  String get _menuCopyText {
+    const key = 'Copy ID';
+    final t = translate(key);
+    return t == key ? '复制 ID' : t;
   }
 }
