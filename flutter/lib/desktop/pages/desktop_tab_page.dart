@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
@@ -89,6 +88,10 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
   @override
   void initState() {
     super.initState();
+    // UU 布局要 220 的侧栏 + 连接卡片，窗口太窄会挤成一团
+    if (useUuLayout && !isMacOS) {
+      windowManager.setMinimumSize(const Size(900, 560));
+    }
     // HardwareKeyboard.instance.addHandler(_handleKeyEvent);
   }
 
@@ -114,9 +117,9 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
   Widget build(BuildContext context) {
     final tabWidget = Container(
         child: Scaffold(
-            backgroundColor: useUuLayout
-                ? UuTheme.windowBg
-                : Theme.of(context).colorScheme.surface,
+            // 走主题里的 windowBg（UuTheme.applyTo 已把它设成 scaffoldBackgroundColor），
+            // 不能写死 UuTheme.windowBg，否则深色下窗口底色还是浅色
+            backgroundColor: Theme.of(context).scaffoldBackgroundColor,
             body: DesktopTab(
               controller: tabController,
               barBuilder: useUuLayout

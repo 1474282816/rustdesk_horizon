@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_status_bar.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:provider/provider.dart';
@@ -71,6 +72,7 @@ class UuSidebar extends StatelessWidget {
             ),
           ),
           if (onSettings != null) _settingsItem(context),
+          const UuStatusBar(),
           const SizedBox(height: 8),
         ],
       ),
