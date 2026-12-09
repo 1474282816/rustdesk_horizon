@@ -8,6 +8,9 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+/// 提示条的语义色：品牌蓝 / 危险红
+enum _BannerTone { brand, danger }
+
 /// 首页顶部提示条：安装 / 更新 / 系统错误。
 ///
 /// 旧首页 `buildHelpCards` 里的这些提示在 UU 布局下没有承载位置，
@@ -119,7 +122,7 @@ class _UuTipBannerState extends State<UuTipBanner> {
     if (_systemError.isNotEmpty) {
       return _banner(
         icon: Icons.error_outline,
-        color: UuPalette.light.danger,
+        tone: _BannerTone.danger,
         text: _systemError,
       );
     }
@@ -131,7 +134,7 @@ class _UuTipBannerState extends State<UuTipBanner> {
       final isToUpdate = (isWindows || isMacOS) && bind.mainIsInstalled();
       return _banner(
         icon: Icons.system_update_alt,
-        color: UuPalette.light.brand,
+        tone: _BannerTone.brand,
         text:
             '${translate("new-version-of-{${bind.mainGetAppNameSync()}}-tip")} (${bind.mainGetNewVersion()})',
         actionText: translate(isToUpdate ? 'Update' : 'Download'),
@@ -149,7 +152,7 @@ class _UuTipBannerState extends State<UuTipBanner> {
     if (isWindows && !bind.isDisableInstallation() && !bind.mainIsInstalled()) {
       return _banner(
         icon: Icons.download_for_offline_outlined,
-        color: UuPalette.light.brand,
+        tone: _BannerTone.brand,
         text: translate('install_tip'),
         actionText: translate('Install'),
         onAction: () => bind.mainGotoInstall(),
@@ -160,7 +163,7 @@ class _UuTipBannerState extends State<UuTipBanner> {
 
   Widget _banner({
     required IconData icon,
-    required Color color,
+    required _BannerTone tone,
     required String text,
     String? actionText,
     VoidCallback? onAction,
@@ -168,9 +171,8 @@ class _UuTipBannerState extends State<UuTipBanner> {
   }) {
     return Builder(builder: (context) {
       final p = UuPalette.of(context);
-      final c = p == UuPalette.dark
-          ? (icon == Icons.error_outline ? p.danger : p.brand)
-          : color;
+      // 按语义取色，深浅主题各自正确，不依赖浅色调色板
+      final c = tone == _BannerTone.danger ? p.danger : p.brand;
       return Container(
         padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
         decoration: BoxDecoration(

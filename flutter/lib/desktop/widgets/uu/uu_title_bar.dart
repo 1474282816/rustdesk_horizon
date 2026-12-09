@@ -36,7 +36,8 @@ class UuTitleBar extends StatelessWidget {
           loadIcon(20),
           const SizedBox(width: 8),
           Text(
-            'RustDesk',
+            // 自定义客户端会改应用名，标题栏跟着走
+            bind.mainGetAppNameSync(),
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
