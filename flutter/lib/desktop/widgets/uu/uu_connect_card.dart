@@ -3,6 +3,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/common/widgets/autocomplete.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:get/get.dart';
@@ -139,7 +140,7 @@ class _UuConnectCardState extends State<UuConnectCard> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              '控制远程设备',
+              uuT('Control Remote Desktop', '控制远程设备'),
               style: TextStyle(
                 fontSize: UuTheme.fontTitle,
                 fontWeight: FontWeight.w600,
@@ -148,6 +149,7 @@ class _UuConnectCardState extends State<UuConnectCard> {
             ),
             const SizedBox(height: 4),
             Text(
+              // 上游没有对应 key，这句是 UU 布局特有的说明文案
               '输入对方 ID 即可发起远程连接',
               style: TextStyle(
                 fontSize: UuTheme.fontCaption,
@@ -183,7 +185,7 @@ class _UuConnectCardState extends State<UuConnectCard> {
             style: TextStyle(fontSize: UuTheme.fontBody, color: p.textPrimary),
             cursorColor: p.brand,
             decoration: InputDecoration(
-              hintText: '输入对方 ID',
+              hintText: uuT('Enter Remote ID', '输入对方 ID'),
               prefixIcon: Icon(Icons.computer_outlined,
                   size: 18, color: p.textTertiary),
               prefixIconConstraints: const BoxConstraints(minWidth: 38),

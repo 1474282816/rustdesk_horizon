@@ -5,6 +5,7 @@ import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart' show TagPainter;
+import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -65,10 +66,9 @@ class _UuPeerCardState extends State<UuPeerCard> {
   /// 英文环境下才碰巧能读），translate() 查不到会原样返回 key。
   /// 这里检测到没翻译就退回中文，避免中文界面里露出英文。
   String get _statusText {
-    final key = widget.peer.online ? 'Online' : 'Offline';
-    final t = translate(key);
-    if (t != key) return t;
-    return widget.peer.online ? '在线' : '离线';
+    return widget.peer.online
+        ? uuT('Online', '在线')
+        : uuT('Offline', '离线');
   }
 
   @override
@@ -355,8 +355,6 @@ class _UuPeerCardState extends State<UuPeerCard> {
 
   /// "Copy ID" 这个 key 上游语言表里没有，中文界面会漏英文，这里兜底
   String get _menuCopyText {
-    const key = 'Copy ID';
-    final t = translate(key);
-    return t == key ? '复制 ID' : t;
+    return uuT('Copy ID', '复制 ID');
   }
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -46,7 +47,7 @@ class UuTitleBar extends StatelessWidget {
           Container(width: 1, height: 14, color: p.borderLight),
           const SizedBox(width: 10),
           Text(
-            '远程控制',
+            uuT('Remote Control', '远程控制'),
             style: TextStyle(fontSize: 12, color: p.textTertiary),
           ),
           // 中间空白：拖动窗口 / 双击最大化

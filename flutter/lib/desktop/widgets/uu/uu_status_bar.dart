@@ -93,6 +93,8 @@ class _UuStatusBarState extends State<UuStatusBar> {
   @override
   Widget build(BuildContext context) {
     final p = UuPalette.of(context);
+    // 仅出站客户端不需要服务状态（旧首页同样不显示 OnlineStatusWidget）
+    if (bind.isOutgoingOnly()) return const SizedBox.shrink();
     return Obx(() => Padding(
           padding: const EdgeInsets.fromLTRB(14, 6, 12, 0),
           child: Row(

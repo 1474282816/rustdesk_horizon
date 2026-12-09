@@ -26,11 +26,7 @@ import '../../common.dart';
 import '../../models/platform_model.dart';
 
 class PeerTabPage extends StatefulWidget {
-  /// 是否显示顶部那排面板切换图标。
-  /// UU 布局里由左侧导航承担切换，这里传 false 隐藏。
-  final bool showSwitchBar;
-
-  const PeerTabPage({Key? key, this.showSwitchBar = true}) : super(key: key);
+  const PeerTabPage({Key? key}) : super(key: key);
   @override
   State<PeerTabPage> createState() => _PeerTabPageState();
 }
@@ -113,43 +109,26 @@ class _PeerTabPageState extends State<PeerTabPage>
       textBaseline: TextBaseline.ideographic,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (widget.showSwitchBar)
-          Obx(() => SizedBox(
-                height: 32,
-                child: Container(
-                  padding: stateGlobal.isPortrait.isTrue
-                      ? EdgeInsets.symmetric(horizontal: 2)
-                      : null,
-                  child: selectionWrap(Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Expanded(
-                          child: visibleContextMenuListener(
-                              _createSwitchBar(context))),
-                      if (stateGlobal.isPortrait.isTrue)
-                        ..._portraitRightActions(context)
-                      else
-                        ..._landscapeRightActions(context)
-                    ],
-                  )),
-                ),
-              ).paddingOnly(right: stateGlobal.isPortrait.isTrue ? 0 : 12)),
-        if (!widget.showSwitchBar)
-          Align(
-            alignment: Alignment.centerRight,
-            child: SizedBox(
+        Obx(() => SizedBox(
               height: 32,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (stateGlobal.isPortrait.isTrue)
-                    ..._portraitRightActions(context)
-                  else
-                    ..._landscapeRightActions(context),
-                ],
+              child: Container(
+                padding: stateGlobal.isPortrait.isTrue
+                    ? EdgeInsets.symmetric(horizontal: 2)
+                    : null,
+                child: selectionWrap(Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                        child: visibleContextMenuListener(
+                            _createSwitchBar(context))),
+                    if (stateGlobal.isPortrait.isTrue)
+                      ..._portraitRightActions(context)
+                    else
+                      ..._landscapeRightActions(context)
+                  ],
+                )),
               ),
-            ).paddingOnly(right: stateGlobal.isPortrait.isTrue ? 0 : 12),
-          ),
+            ).paddingOnly(right: stateGlobal.isPortrait.isTrue ? 0 : 12)),
         _createPeersView(),
       ],
     );

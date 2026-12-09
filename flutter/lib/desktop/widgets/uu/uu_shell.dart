@@ -10,6 +10,7 @@ import 'package:flutter_hbb/desktop/widgets/uu/uu_connect_card.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_peer_grid.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_sidebar.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_tip_banner.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
@@ -63,8 +64,9 @@ class _UuShellState extends State<UuShell> {
   /// 设置页导航项：直接映射 DesktopSettingPage.tabKeys
   List<UuNavItem> _settingsNavItems() {
     final items = <UuNavItem>[
-      const UuNavItem(
+      UuNavItem(
         icon: Icons.arrow_back_rounded,
+        // 不能用上游的 'Back'（它的中文是“回退”，语义不对）
         label: '返回首页',
         index: _kBackIndex,
       ),
@@ -104,21 +106,21 @@ class _UuShellState extends State<UuShell> {
   static String _settingsLabel(SettingsTabKey key) {
     switch (key) {
       case SettingsTabKey.general:
-        return translate('General');
+        return uuT('General', '常规');
       case SettingsTabKey.safety:
-        return translate('Security');
+        return uuT('Security', '安全');
       case SettingsTabKey.network:
-        return translate('Network');
+        return uuT('Network', '网络');
       case SettingsTabKey.display:
-        return translate('Display');
+        return uuT('Display', '显示');
       case SettingsTabKey.plugin:
-        return translate('Plugin');
+        return uuT('Plugin', '插件');
       case SettingsTabKey.account:
-        return translate('Account');
+        return uuT('Account', '账户');
       case SettingsTabKey.printer:
-        return translate('Printer');
+        return uuT('Printer', '打印机');
       case SettingsTabKey.about:
-        return translate('About');
+        return uuT('About', '关于');
     }
   }
 
@@ -140,6 +142,8 @@ class _UuShellState extends State<UuShell> {
   }
 
   void _openSettings() {
+    // 禁用设置或禁用账号的构建里不提供入口（和旧界面的 tail 判断一致）
+    if (bind.isDisableSettings()) return;
     DesktopTabPage.onAddSetting();
   }
 
@@ -170,7 +174,8 @@ class _UuShellState extends State<UuShell> {
             items: isHome ? _homeNavItems() : _settingsNavItems(),
             selectedIndex: isHome ? _navIndex : settingsSelected,
             onSelect: isHome ? _onHomeNav : _onSettingsNav,
-            onSettings: isHome ? _openSettings : null,
+            // 禁用设置时整个入口都不显示
+            onSettings: isHome && !bind.isDisableSettings() ? _openSettings : null,
           ),
           Container(width: 1, color: p.borderLight),
           Expanded(
@@ -338,7 +343,7 @@ class _UuHomePageState extends State<UuHomePage>
                 isDense: true,
                 filled: false,
                 border: InputBorder.none,
-                hintText: '搜索设备',
+                hintText: uuT('Search', '搜索设备'),
                 hintStyle:
                     TextStyle(fontSize: 13, color: p.textPlaceholder),
                 contentPadding: EdgeInsets.zero,

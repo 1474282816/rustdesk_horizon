@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_peer_card.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
@@ -182,7 +183,7 @@ class _UuPeerGridState extends State<UuPeerGrid> {
   Widget _emptyState(BuildContext context) {
     final p = UuPalette.of(context);
     final text = widget.searchText.trim().isNotEmpty
-        ? '没有匹配的设备'
+        ? uuT('No matching device', '没有匹配的设备')
         : (widget.emptyText ?? _defaultEmptyText());
     return Center(
       child: Column(
@@ -226,7 +227,7 @@ class _UuPeerGridState extends State<UuPeerGrid> {
         return translate('empty_address_book_tip');
       case PeerTabIndex.group:
         // 上游没有 empty_group_tip 这个 key，这里直接写死文案
-        return '没有可访问的设备';
+        return uuT('No accessible device', '没有可访问的设备');
     }
   }
 }

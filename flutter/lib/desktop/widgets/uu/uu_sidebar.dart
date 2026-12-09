@@ -4,6 +4,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_status_bar.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:provider/provider.dart';
@@ -57,10 +58,12 @@ class UuSidebar extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: 12),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12),
-            child: UuLocalInfoCard(),
-          ),
+          // 仅出站客户端不显示本机 ID/密码（和旧首页 buildLeftPane 一致）
+          if (!bind.isOutgoingOnly())
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: UuLocalInfoCard(),
+            ),
           const SizedBox(height: 8),
           Expanded(
             child: ListView.builder(
@@ -165,7 +168,7 @@ class UuSidebar extends StatelessWidget {
                         size: 18, color: p.textSecondary),
                     const SizedBox(width: 10),
                     Text(
-                      '设置',
+                      uuT('Settings', '设置'),
                       style: TextStyle(
                           fontSize: UuTheme.fontBody, color: p.textPrimary),
                     ),
@@ -200,7 +203,7 @@ class UuLocalInfoCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _label(context, '本机 ID'),
+              _label(context, uuT('ID', '本机 ID')),
               InkWell(
                 onDoubleTap: () {
                   Clipboard.setData(ClipboardData(text: model.serverId.text));
@@ -219,7 +222,7 @@ class UuLocalInfoCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              _label(context, '一次性密码'),
+              _label(context, uuT('One-time Password', '一次性密码')),
               Row(
                 children: [
                   Expanded(
