@@ -839,6 +839,20 @@ pub mod rustdesk_idd {
                     log::warn!("virtual display {} plugged in but device name not found", idx);
                 } else {
                     log::info!("virtual display {} -> {}", idx, final_name);
+                    // 和超级屏主路径一致：扩展桌面选哪个模式由系统决定，
+                    // 请求尺寸的宽或高正好等于 EDID DTD 时会落到首选模式（3840x2160），
+                    // 必须显式应用一次目标分辨率。这里不做回读重试（调用方是同步路径），
+                    // 失败也继续，主路径后面还会再应用一次并校验。
+                    let (want_w, want_h) = modes.first().map(|m| (m.width, m.height)).unwrap_or((0, 0));
+                    if want_w > 0 && want_h > 0 {
+                        let (w, h) = super::clamp_to_driver_limit(want_w, want_h);
+                        // 同步路径，重试次数压到 2 轮，避免拖慢插屏
+                        if let Err(e) =
+                            crate::platform::apply_resolution_verified(&final_name, w as _, h as _, 2)
+                        {
+                            log::warn!("virtual display {} apply {}x{} failed: {}", idx, w, h, e);
+                        }
+                    }
                     VIRTUAL_DISPLAY_MANAGER
                         .lock()
                         .unwrap()
@@ -880,12 +894,34 @@ pub mod rustdesk_idd {
                     let device_names = get_device_names().into_iter().collect();
                     match VirtualDisplayManager::plug_in_monitor(idx, m) {
                         Ok(_) => {
+                            let want_w = m.first().map(|x| x.width).unwrap_or(0);
+                            let want_h = m.first().map(|x| x.height).unwrap_or(0);
                             let device_name = get_new_device_name(
                                 &device_names,
-                                m.first().map(|x| x.width).unwrap_or(0),
-                                m.first().map(|x| x.height).unwrap_or(0),
+                                want_w,
+                                want_h,
                             );
                             if !device_name.is_empty() {
+                                // 和超级屏主路径一致：扩展桌面选哪个模式由系统决定，
+                                // 请求尺寸的宽或高正好等于 EDID DTD 时会落到首选模式（3840x2160），
+                                // 必须显式应用一次目标分辨率。
+                                if want_w > 0 && want_h > 0 {
+                                    let (w, h) = super::clamp_to_driver_limit(want_w, want_h);
+                                    if let Err(e) = crate::platform::apply_resolution_verified(
+                                        &device_name,
+                                        w as _,
+                                        h as _,
+                                        2,
+                                    ) {
+                                        log::warn!(
+                                            "virtual display {} apply {}x{} failed: {}",
+                                            idx,
+                                            w,
+                                            h,
+                                            e
+                                        );
+                                    }
+                                }
                                 manager.peer_index_name.insert(idx, device_name);
                             }
                             indices.push(idx);

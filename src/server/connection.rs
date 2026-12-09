@@ -3862,11 +3862,13 @@ impl Connection {
             return;
         }
 
-        // 驱动里已经写入了目标模式，这里把它真正应用成桌面分辨率
+        // 驱动里已经写入了目标模式，这里把它真正应用成桌面分辨率并回读校验。
+        // 不校验的话，扩展桌面落到 EDID 首选模式（3840x2160）时没人纠正，
+        // 客户端看到的就是错误的分辨率。
         if let Err(e) =
-            crate::platform::change_resolution(&name, width as usize, height as usize)
+            crate::platform::apply_resolution_verified(&name, width as _, height as _, 4)
         {
-            log::warn!("super screen: apply mode {}x{} failed: {}", width, height, e);
+            log::error!("super screen: {}", e);
         }
 
         // 记住原主屏，退出时恢复

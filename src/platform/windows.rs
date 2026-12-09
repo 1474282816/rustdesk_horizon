@@ -2531,6 +2531,81 @@ pub(super) fn change_resolution_directly(
     }
 }
 
+/// 把目标分辨率应用成桌面分辨率，并回读校验，最多重试 `retries` 轮。
+///
+/// 只写驱动模式表（IOCTL_CHANGER_IDD_UPDATE_MONITOR_MODE）不会切桌面分辨率；
+/// 而 SetDisplayConfig(SDC_TOPOLOGY_EXTEND) 选哪个模式由系统决定 ——
+/// 当请求尺寸的宽或高正好等于 EDID DTD（3840x2160）时，系统会落到首选模式，
+/// 于是"请求 3120x2160、实际 3840x2160"。必须显式 ChangeDisplaySettingsEx 纠正。
+///
+/// 实测（Win11 26300）：ChangeDisplaySettingsExW 对任意 ≤4K 尺寸都返回 0 并真正生效，
+/// 但系统偶发延迟 1~2 秒才把 current settings 更新过来，所以每次应用后等一会儿再回读。
+pub fn apply_resolution_verified(
+    name: &str,
+    width: usize,
+    height: usize,
+    retries: u32,
+) -> ResultType<()> {
+    let mut last: Option<String> = None;
+    for attempt in 0..retries.max(1) {
+        if let Err(e) = super::change_resolution(name, width, height) {
+            last = Some(format!("apply failed: {e}"));
+            log::warn!(
+                "apply resolution {}x{} to '{}' failed (attempt {}): {}",
+                width,
+                height,
+                name,
+                attempt + 1,
+                e
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        match current_resolution(name) {
+            Ok(r) if r.width as usize == width && r.height as usize == height => {
+                if attempt > 0 {
+                    log::info!(
+                        "resolution {}x{} applied to '{}' on attempt {}",
+                        width,
+                        height,
+                        name,
+                        attempt + 1
+                    );
+                }
+                return Ok(());
+            }
+            Ok(r) => {
+                last = Some(format!("got {}x{}", r.width, r.height));
+                log::warn!(
+                    "resolution mismatch on '{}' after attempt {}: want {}x{}, got {}x{}",
+                    name,
+                    attempt + 1,
+                    width,
+                    height,
+                    r.width,
+                    r.height
+                );
+            }
+            Err(e) => {
+                last = Some(format!("read back failed: {e}"));
+                log::warn!(
+                    "read back resolution of '{}' failed (attempt {}): {}",
+                    name,
+                    attempt + 1,
+                    e
+                );
+            }
+        }
+    }
+    bail!(
+        "could not apply {}x{} to '{}' after {} attempts: {}",
+        width,
+        height,
+        name,
+        retries.max(1),
+        last.unwrap_or_default()
+    )
+}
+
 /// 把指定显示器设为主屏。
 /// 超级屏建好后需要让新开的程序落到这块虚拟屏上，否则用户看到的还是物理屏。
 pub fn set_primary_display(name: &str) -> ResultType<()> {
