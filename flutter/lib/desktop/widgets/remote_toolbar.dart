@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
@@ -113,13 +114,23 @@ class ToolbarState {
 }
 
 class _ToolbarTheme {
-  static const Color blueColor = MyTheme.button;
-  static const Color hoverBlueColor = MyTheme.accent;
-  static Color inactiveColor = Colors.grey[800]!;
-  static Color hoverInactiveColor = Colors.grey[850]!;
+  // ---- UU 风格（对齐 GameViewer 的浮动工具栏）----
+  //
+  // 语义约定（改图标/背景时按这个来）：
+  //   color       = 图标颜色（不是背景色）
+  //   hoverColor  = 悬停时的背景色
+  //   背景规则     = 悬停用 hoverColor；未悬停时"激活"给浅蓝底，普通态透明
+  static const Color blueColor = UuTheme.brand; // 激活态图标
+  static const Color hoverBlueColor = UuTheme.brandLight; // 激活态悬停底
+  static const Color inactiveColor = UuTheme.textPrimary; // 普通态图标
+  static const Color hoverInactiveColor = UuTheme.hoverBg; // 普通态悬停底
 
-  static const Color redColor = Colors.redAccent;
-  static const Color hoverRedColor = Colors.red;
+  static const Color redColor = UuTheme.danger;
+  static const Color hoverRedColor = Color(0xFFFDECEC); // 危险态悬停底
+
+  /// 判断某个 color 是否代表"激活"（图标用蓝/红即为激活）
+  static bool isActive(Color c) => c == blueColor || c == redColor;
+
   // kMinInteractiveDimension
   static const double height = 20.0;
   static const double dividerHeight = 12.0;
@@ -127,22 +138,22 @@ class _ToolbarTheme {
   static const double buttonSize = 32;
   static const double buttonHMargin = 2;
   static const double buttonVMargin = 6;
-  static const double iconRadius = 8;
-  static const double elevation = 3;
+  static const double iconRadius = 4; // UU 用 4px 圆角
+  static const double elevation = 0;
 
   static double dividerSpaceToAction = isWindows ? 8 : 14;
 
-  static double menuBorderRadius = isWindows ? 5.0 : 7.0;
+  static double menuBorderRadius = UuTheme.radiusPopover;
   static EdgeInsets menuPadding = isWindows
-      ? EdgeInsets.fromLTRB(4, 12, 4, 12)
-      : EdgeInsets.fromLTRB(6, 14, 6, 14);
-  static const double menuButtonBorderRadius = 3.0;
+      ? const EdgeInsets.fromLTRB(6, 8, 6, 8)
+      : const EdgeInsets.fromLTRB(8, 10, 8, 10);
+  static const double menuButtonBorderRadius = UuTheme.radiusButton;
 
   static Color borderColor(BuildContext context) =>
-      MyTheme.color(context).border3 ?? MyTheme.border;
+      UuTheme.border;
 
   static Color? dividerColor(BuildContext context) =>
-      MyTheme.color(context).divider;
+      UuTheme.divider;
 
   static MenuStyle defaultMenuStyle(BuildContext context) => MenuStyle(
         side: MaterialStateProperty.all(BorderSide(
@@ -405,33 +416,29 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
-    final toolbarBorderRadius = BorderRadius.all(Radius.circular(4.0));
+    final toolbarBorderRadius = UuTheme.borderRadiusContainer;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Material(
-          elevation: _ToolbarTheme.elevation,
-          shadowColor: MyTheme.color(context).shadow,
-          borderRadius: toolbarBorderRadius,
-          color: Theme.of(context)
-              .menuBarTheme
-              .style
-              ?.backgroundColor
-              ?.resolve(MaterialState.values.toSet()),
+        // UU 浮动条：白底 + 1px 浅边框 + 4px 圆角 + 柔和阴影
+        Container(
+          decoration: BoxDecoration(
+            color: UuTheme.panel,
+            borderRadius: toolbarBorderRadius,
+            border: Border.all(color: UuTheme.borderLight, width: 1),
+            boxShadow: UuTheme.toolbarShadow,
+          ),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Theme(
               data: themeData(),
-              child: _ToolbarTheme.borderWrapper(
-                  context,
-                  Row(
-                    children: [
-                      SizedBox(width: _ToolbarTheme.buttonHMargin * 2),
-                      ...toolbarItems,
-                      SizedBox(width: _ToolbarTheme.buttonHMargin * 2)
-                    ],
-                  ),
-                  toolbarBorderRadius),
+              child: Row(
+                children: [
+                  SizedBox(width: _ToolbarTheme.buttonHMargin * 2),
+                  ...toolbarItems,
+                  SizedBox(width: _ToolbarTheme.buttonHMargin * 2)
+                ],
+              ),
             ),
           ),
         ),
@@ -604,7 +611,9 @@ class _MonitorMenu extends StatelessWidget {
           Widget? monitorsIcon;
           if (isAllMonitors) {
             monitorsIcon = globalMonitorsWidget(
-                width, Colors.white, _ToolbarTheme.blueColor);
+                width,
+                _ToolbarTheme.inactiveColor,
+                _ToolbarTheme.blueColor);
           }
           return _IconMenuButton(
             tooltip: isMulti
@@ -633,8 +642,13 @@ class _MonitorMenu extends StatelessWidget {
                       children: [
                         SvgPicture.asset(
                           "assets/screen.svg",
-                          colorFilter:
-                              ColorFilter.mode(Colors.white, BlendMode.srcIn),
+                          // UU 风格：图标跟随选中态（激活蓝 / 普通深灰）
+                          colorFilter: ColorFilter.mode(
+                            i == display.value
+                                ? _ToolbarTheme.blueColor
+                                : _ToolbarTheme.inactiveColor,
+                            BlendMode.srcIn,
+                          ),
                         ),
                         Obx(() => buildOneMonitorButton(i, display.value)),
                       ],
@@ -984,6 +998,13 @@ class _DisplayMenuState extends State<_DisplayMenu> {
             id: widget.id,
             ffi: widget.ffi,
             screenAdjustor: _screenAdjustor,
+          ),
+        // 超级屏：独立功能，不放在"虚拟显示器"子菜单里
+        if (showSuperScreenMenu(ffi) && ffi.connType == ConnType.defaultConn)
+          _SubmenuButton(
+            ffi: widget.ffi,
+            menuChildren: getSuperScreenMenuChildren(ffi, id, null),
+            child: Text(translate("Super screen")),
           ),
         if (showVirtualDisplayMenu(ffi) && ffi.connType == ConnType.defaultConn)
           _SubmenuButton(
@@ -2272,7 +2293,7 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
     final icon = widget.icon ??
         SvgPicture.asset(
           widget.assetName!,
-          colorFilter: ColorFilter.mode(Colors.white, BlendMode.srcIn),
+          colorFilter: ColorFilter.mode(widget.color, BlendMode.srcIn),
           width: _ToolbarTheme.buttonSize,
           height: _ToolbarTheme.buttonSize,
         );
@@ -2296,7 +2317,14 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
                     decoration: BoxDecoration(
                       borderRadius:
                           BorderRadius.circular(_ToolbarTheme.iconRadius),
-                      color: hover ? widget.hoverColor : widget.color,
+                      // UU 风格：悬停用 hoverColor；未悬停时激活态给浅底，普通态透明
+                      color: hover
+                          ? widget.hoverColor
+                          : (_ToolbarTheme.isActive(widget.color)
+                              ? (widget.color == _ToolbarTheme.redColor
+                                  ? _ToolbarTheme.hoverRedColor
+                                  : UuTheme.selectedBg)
+                              : Colors.transparent),
                     ),
                     child: icon)),
           )),
@@ -2357,7 +2385,7 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
     final icon = widget.icon ??
         SvgPicture.asset(
           widget.svg!,
-          colorFilter: ColorFilter.mode(Colors.white, BlendMode.srcIn),
+          colorFilter: ColorFilter.mode(widget.color, BlendMode.srcIn),
           width: _ToolbarTheme.buttonSize,
           height: _ToolbarTheme.buttonSize,
         );
@@ -2379,7 +2407,14 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
                         decoration: BoxDecoration(
                           borderRadius:
                               BorderRadius.circular(_ToolbarTheme.iconRadius),
-                          color: hover ? widget.hoverColor : widget.color,
+                          // 和 _IconMenuButton 保持一致：图标用 color，背景透明/浅底
+                          color: hover
+                              ? widget.hoverColor
+                              : (_ToolbarTheme.isActive(widget.color)
+                                  ? (widget.color == _ToolbarTheme.redColor
+                                      ? _ToolbarTheme.hoverRedColor
+                                      : UuTheme.selectedBg)
+                                  : Colors.transparent),
                         ),
                         child: icon))),
             menuChildren: widget

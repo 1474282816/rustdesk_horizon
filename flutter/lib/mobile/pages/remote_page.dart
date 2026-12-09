@@ -1585,6 +1585,19 @@ void showOptions(
         },
       ));
     }
+    // 超级屏单独一项，放在虚拟显示器之前
+    final superScreenMenu = getSuperScreenMenu(gFFI, id);
+    if (superScreenMenu != null) {
+      popupDialogMenus.add(ListTile(
+        contentPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        title: superScreenMenu.child,
+        onTap: () {
+          close();
+          superScreenMenu.onPressed?.call();
+        },
+      ));
+    }
     final virtualDisplayMenu = getVirtualDisplayMenu(gFFI, id);
     if (virtualDisplayMenu != null) {
       popupDialogMenus.add(ListTile(
@@ -1613,6 +1626,30 @@ void showOptions(
   }, clickMaskDismiss: true, backDismiss: true).then((value) {
     _disableAndroidSoftKeyboard();
   });
+}
+
+/// 超级屏（独立菜单，和"虚拟显示器"分开）
+TTextMenu? getSuperScreenMenu(FFI ffi, String id) {
+  if (!showSuperScreenMenu(ffi)) {
+    return null;
+  }
+  return TTextMenu(
+    child: Text(translate("Super screen")),
+    onPressed: () {
+      ffi.dialogManager.show((setState, close, context) {
+        final children = getSuperScreenMenuChildren(ffi, id, close);
+        return CustomAlertDialog(
+          title: Text(translate('Super screen')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: children,
+          ),
+        );
+      }, clickMaskDismiss: true, backDismiss: true).then((value) {
+        _disableAndroidSoftKeyboard();
+      });
+    },
+  );
 }
 
 TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {

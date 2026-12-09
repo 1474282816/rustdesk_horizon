@@ -358,6 +358,10 @@ const SEND_TIMEOUT_VIDEO: u64 = 5_000;
 const SEND_TIMEOUT_OTHER: u64 = 30_000;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 超级屏使用 1 号虚拟显示器（0 号是 headless 保留给隐私模式/无头场景）。
+/// 2~4 号是普通扩展屏，不独占桌面、不隐藏物理屏。
+const SUPER_SCREEN_VIRTUAL_DISPLAY_INDEX: i32 = 1;
+
 impl Connection {
     pub async fn start(
         addr: SocketAddr,
@@ -3774,9 +3778,19 @@ impl Connection {
                 .await;
                 match result {
                     Ok(Ok(())) => {
-                        // 超级屏：建屏成功后自动把采集切到新屏，而不是只刷新显示列表
+                        // 只有 1 号虚拟屏是"超级屏"（独占桌面），2~4 号是普通扩展屏。
+                        // 之前不分索引一律走 activate_super_screen，导致新增"虚拟显示器 2"
+                        // 也会把物理屏关掉 —— 那是错的。
                         #[cfg(windows)]
-                        self.activate_super_screen(display, width, height).await;
+                        if display == SUPER_SCREEN_VIRTUAL_DISPLAY_INDEX {
+                            self.activate_super_screen(display, width, height).await;
+                        } else {
+                            log::info!(
+                                "virtual display {} plugged in as a normal extension",
+                                display
+                            );
+                            self.refresh_video_display(None);
+                        }
                         #[cfg(not(windows))]
                         self.refresh_video_display(None);
                     }
@@ -3806,16 +3820,20 @@ impl Connection {
                 .await;
                 match result {
                     Ok(Ok(())) => {
-                        // 超级屏退出：回滚显示拓扑（失败时至少还回主屏）
+                        // 只有超级屏（1 号）退出才需要回滚拓扑、恢复物理屏和光标
                         #[cfg(windows)]
-                        self.restore_super_screen_layout();
+                        if display == SUPER_SCREEN_VIRTUAL_DISPLAY_INDEX {
+                            self.restore_super_screen_layout();
+                        }
                         self.refresh_video_display(None);
                     }
                     Ok(Err(e)) => {
                         log::error!("Failed to plug out virtual display {}: {}", display, e);
                         // 拔屏失败也要把物理屏恢复回来，否则用户屏幕会一直黑着
                         #[cfg(windows)]
-                        self.restore_super_screen_layout();
+                        if display == SUPER_SCREEN_VIRTUAL_DISPLAY_INDEX {
+                            self.restore_super_screen_layout();
+                        }
                         self.refresh_video_display(None);
                         self.send(make_msg(format!(
                             "Failed to plug out virtual displays: {}",

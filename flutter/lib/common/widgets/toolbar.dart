@@ -1191,6 +1191,53 @@ Future<void> toggleVirtualDisplayWithResolution({
   bind.sessionToggleVirtualDisplay(sessionId: sessionId, index: index, on: on);
 }
 
+/// 超级屏是否可用：独立功能，只对 RustDesk IDD 虚拟屏生效。
+///
+/// 和 `showVirtualDisplayMenu` 的区别：超级屏是 Windows + RustDesk IDD 专属，
+/// EVDI / CGVirtual / Amyuni 都没有这个能力（它们没有"独占桌面"这套逻辑）。
+bool showSuperScreenMenu(FFI ffi) {
+  final pi = ffi.ffiModel.pi;
+  if (pi.platform != kPeerPlatformWindows) return false;
+  if (!pi.isInstalled) return false;
+  return pi.isRustDeskIdd;
+}
+
+/// 超级屏是否已开启（RustDesk IDD 的 1 号虚拟屏 == 超级屏）。
+bool isSuperScreenOn(FFI ffi) =>
+    ffi.ffiModel.pi.RustDeskVirtualDisplays.contains(1);
+
+/// 独立"超级屏"菜单项的子项：分辨率选择 + 开关。
+///
+/// 从"虚拟显示器"里拆出来，是因为它是完全不同的使用场景：
+/// 虚拟显示器 = 给被控机加一块扩展屏；
+/// 超级屏     = 把被控机桌面整个搬到一块按客户端分辨率生成的屏上（独占）。
+List<Widget> getSuperScreenMenuChildren(
+    FFI ffi, String id, VoidCallback? clickCallBack) {
+  if (!showSuperScreenMenu(ffi)) return [];
+  final privacyModeState = PrivacyModeState.find(id);
+  return [
+    _buildVdResolutionPicker(ffi: ffi, id: id, clickCallBack: clickCallBack),
+    const Divider(),
+    Obx(() => CkbMenuButton(
+          value: isSuperScreenOn(ffi),
+          onChanged: privacyModeState.isNotEmpty
+              ? null
+              : (bool? value) async {
+                  if (value == null) return;
+                  await toggleVirtualDisplayWithResolution(
+                    sessionId: ffi.sessionId,
+                    index: 1,
+                    on: value,
+                    peerId: id,
+                  );
+                  clickCallBack?.call();
+                },
+          child: Text(translate('Super screen')),
+          ffi: ffi,
+        )),
+  ];
+}
+
 bool showVirtualDisplayMenu(FFI ffi) {
   final pi = ffi.ffiModel.pi;
   // Linux with EVDI
@@ -1293,7 +1340,9 @@ List<Widget> getVirtualDisplayMenuChildren(
           ffi: ffi, id: id, clickCallBack: clickCallBack),
       const Divider(),
     ];
-    for (var i = 0; i < kMaxVirtualDisplayCount; i++) {
+    // 超级屏已经提到外层独立菜单（见 getSuperScreenMenuChildren），
+    // 这里只列普通虚拟屏，索引仍然从 2 开始（1 被超级屏占用）。
+    for (var i = 1; i < kMaxVirtualDisplayCount; i++) {
       children.add(Obx(() => CkbMenuButton(
             value: virtualDisplays.contains(i + 1),
             onChanged: privacyModeState.isNotEmpty
@@ -1308,9 +1357,7 @@ List<Widget> getVirtualDisplayMenuChildren(
                       clickCallBack?.call();
                     }
                   },
-            child: Text(i == 0
-                ? translate('Super screen')
-                : '${translate('Virtual display')} ${i + 1}'),
+            child: Text('${translate('Virtual display')} ${i + 1}'),
             ffi: ffi,
           )));
     }
