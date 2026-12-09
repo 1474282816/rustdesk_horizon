@@ -22,31 +22,32 @@ class UuTitleBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
     return Container(
       height: height,
-      decoration: const BoxDecoration(
-        color: UuTheme.panel,
-        border: Border(bottom: BorderSide(color: UuTheme.borderLight)),
+      decoration: BoxDecoration(
+        color: p.panel,
+        border: Border(bottom: BorderSide(color: p.borderLight)),
       ),
       child: Row(
         children: [
           const SizedBox(width: 16),
           loadIcon(20),
           const SizedBox(width: 8),
-          const Text(
+          Text(
             'RustDesk',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
-              color: UuTheme.textPrimary,
+              color: p.textPrimary,
             ),
           ),
           const SizedBox(width: 10),
-          Container(width: 1, height: 14, color: UuTheme.borderLight),
+          Container(width: 1, height: 14, color: p.borderLight),
           const SizedBox(width: 10),
-          const Text(
+          Text(
             '远程控制',
-            style: TextStyle(fontSize: 12, color: UuTheme.textTertiary),
+            style: TextStyle(fontSize: 12, color: p.textTertiary),
           ),
           // 中间空白：拖动窗口 / 双击最大化
           const Expanded(child: _UuDragArea()),

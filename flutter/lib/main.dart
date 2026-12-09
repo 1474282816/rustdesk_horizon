@@ -367,7 +367,7 @@ void _runApp(
       debugShowCheckedModeBanner: false,
       title: title,
       theme: UuTheme.applyTo(MyTheme.lightTheme),
-      darkTheme: MyTheme.darkTheme,
+      darkTheme: UuTheme.applyTo(MyTheme.darkTheme, dark: true),
       themeMode: themeMode,
       home: home,
       localizationsDelegates: const [
@@ -504,7 +504,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
               ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
               : bind.mainGetAppNameSync(),
           theme: UuTheme.applyTo(MyTheme.lightTheme),
-          darkTheme: MyTheme.darkTheme,
+          darkTheme: UuTheme.applyTo(MyTheme.darkTheme, dark: true),
           themeMode: MyTheme.currentThemeMode(),
           home: isDesktop
               ? const DesktopTabPage()

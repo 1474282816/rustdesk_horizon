@@ -3,8 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
-import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/server_model.dart';
 import 'package:provider/provider.dart';
 
 /// 侧栏导航项
@@ -12,8 +12,11 @@ class UuNavItem {
   final IconData icon;
   final String label;
   final int? badge;
-  /// 外部业务用的索引（本项目里对应 PeerTabIndex），点击时原样回传
+
+  /// 外部业务用的索引（首页对应 PeerTabIndex，设置页对应 tabKeys 下标），
+  /// 点击时原样回传
   final int index;
+
   const UuNavItem({
     required this.icon,
     required this.label,
@@ -32,7 +35,7 @@ class UuSidebar extends StatelessWidget {
   final ValueChanged<int> onSelect;
   final VoidCallback? onSettings;
 
-  /// 底部单独一项（设置），和上面导航分开
+  /// 设置页模式下底部不再显示“设置”入口
   const UuSidebar({
     Key? key,
     required this.items,
@@ -45,9 +48,10 @@ class UuSidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
     return Container(
       width: width,
-      color: UuTheme.sidebarBg,
+      color: p.sidebarBg,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -61,26 +65,31 @@ class UuSidebar extends StatelessWidget {
             child: ListView.builder(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               itemCount: items.length,
-              itemBuilder: (context, i) => _navItem(items[i], i == selectedIndex),
+              itemBuilder: (context, i) =>
+                  // 按 item.index 高亮，不能用列表下标（列表里可能插了“返回首页”）
+                  _navItem(context, items[i], items[i].index == selectedIndex),
             ),
           ),
-          if (onSettings != null) _settingsItem(),
+          if (onSettings != null) _settingsItem(context),
           const SizedBox(height: 8),
         ],
       ),
     );
   }
 
-  Widget _navItem(UuNavItem item, bool selected) {
+  Widget _navItem(BuildContext context, UuNavItem item, bool selected) {
+    final p = UuPalette.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Material(
-        color: selected ? UuTheme.brandLight : Colors.transparent,
+        color: selected ? p.brandLight : Colors.transparent,
         borderRadius: UuTheme.borderRadiusButton,
         child: InkWell(
           borderRadius: UuTheme.borderRadiusButton,
-          hoverColor: UuTheme.hoverBg,
-          onTap: () => onSelect(item.index >= 0 ? item.index : items.indexOf(item)),
+          hoverColor: p.hoverBg,
+          // index 默认 -1 才回退到列表位置；“返回首页”用的是 -2
+          onTap: () =>
+              onSelect(item.index != -1 ? item.index : items.indexOf(item)),
           child: Container(
             height: 40,
             padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -89,7 +98,7 @@ class UuSidebar extends StatelessWidget {
                 Icon(
                   item.icon,
                   size: 18,
-                  color: selected ? UuTheme.brand : UuTheme.textSecondary,
+                  color: selected ? p.brand : p.textSecondary,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -99,7 +108,7 @@ class UuSidebar extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: UuTheme.fontBody,
-                      color: selected ? UuTheme.brand : UuTheme.textPrimary,
+                      color: selected ? p.brand : p.textPrimary,
                       fontWeight:
                           selected ? FontWeight.w600 : FontWeight.w400,
                     ),
@@ -110,7 +119,7 @@ class UuSidebar extends StatelessWidget {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                     decoration: BoxDecoration(
-                      color: UuTheme.brand,
+                      color: p.brand,
                       borderRadius: BorderRadius.circular(9),
                     ),
                     child: Text(
@@ -130,33 +139,33 @@ class UuSidebar extends StatelessWidget {
     );
   }
 
-  Widget _settingsItem() {
+  Widget _settingsItem(BuildContext context) {
+    final p = UuPalette.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Column(
         children: [
-          const Divider(height: 1, thickness: 1, color: UuTheme.borderLight),
+          Divider(height: 1, thickness: 1, color: p.borderLight),
           const SizedBox(height: 4),
           Material(
             color: Colors.transparent,
             borderRadius: UuTheme.borderRadiusButton,
             child: InkWell(
               borderRadius: UuTheme.borderRadiusButton,
-              hoverColor: UuTheme.hoverBg,
+              hoverColor: p.hoverBg,
               onTap: onSettings,
               child: Container(
                 height: 40,
                 padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: const Row(
+                child: Row(
                   children: [
                     Icon(Icons.settings_outlined,
-                        size: 18, color: UuTheme.textSecondary),
-                    SizedBox(width: 10),
+                        size: 18, color: p.textSecondary),
+                    const SizedBox(width: 10),
                     Text(
                       '设置',
                       style: TextStyle(
-                          fontSize: UuTheme.fontBody,
-                          color: UuTheme.textPrimary),
+                          fontSize: UuTheme.fontBody, color: p.textPrimary),
                     ),
                   ],
                 ),
@@ -175,20 +184,21 @@ class UuLocalInfoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
     return ChangeNotifierProvider.value(
       value: gFFI.serverModel,
       child: Consumer<ServerModel>(
         builder: (context, model, _) => Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: UuTheme.panel,
+            color: p.panel,
             borderRadius: UuTheme.borderRadiusContainer,
-            border: Border.all(color: UuTheme.borderLight),
+            border: Border.all(color: p.borderLight),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _label('本机 ID'),
+              _label(context, '本机 ID'),
               InkWell(
                 onDoubleTap: () {
                   Clipboard.setData(ClipboardData(text: model.serverId.text));
@@ -198,16 +208,16 @@ class UuLocalInfoCard extends StatelessWidget {
                   model.serverId.text,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w600,
-                    color: UuTheme.textPrimary,
+                    color: p.textPrimary,
                     letterSpacing: 0.5,
                   ),
                 ),
               ),
               const SizedBox(height: 12),
-              _label('一次性密码'),
+              _label(context, '一次性密码'),
               Row(
                 children: [
                   Expanded(
@@ -221,20 +231,22 @@ class UuLocalInfoCard extends StatelessWidget {
                         model.serverPasswd.text,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w600,
-                          color: UuTheme.textPrimary,
+                          color: p.textPrimary,
                         ),
                       ),
                     ),
                   ),
                   _iconBtn(
+                    context,
                     Icons.refresh,
                     translate('Refresh Password'),
                     () => bind.mainUpdateTemporaryPassword(),
                   ),
                   _iconBtn(
+                    context,
                     Icons.edit_outlined,
                     translate('Change Password'),
                     () => DesktopSettingPage.switch2page(SettingsTabKey.safety),
@@ -248,26 +260,33 @@ class UuLocalInfoCard extends StatelessWidget {
     );
   }
 
-  Widget _label(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 2),
-        child: Text(
-          text,
-          style: const TextStyle(
-            fontSize: UuTheme.fontCaption,
-            color: UuTheme.textSecondary,
-          ),
+  Widget _label(BuildContext context, String text) {
+    final p = UuPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: UuTheme.fontCaption,
+          color: p.textSecondary,
         ),
-      );
+      ),
+    );
+  }
 
-  Widget _iconBtn(IconData icon, String tip, VoidCallback onTap) => Tooltip(
-        message: tip,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(4),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: Icon(icon, size: 16, color: UuTheme.textTertiary),
-          ),
+  Widget _iconBtn(
+      BuildContext context, IconData icon, String tip, VoidCallback onTap) {
+    final p = UuPalette.of(context);
+    return Tooltip(
+      message: tip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(4),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Icon(icon, size: 16, color: p.textTertiary),
         ),
-      );
+      ),
+    );
+  }
 }

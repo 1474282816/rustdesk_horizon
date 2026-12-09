@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
-import 'package:flutter_hbb/common/widgets/peer_tab_page.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_connect_card.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_peer_grid.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_sidebar.dart';
-import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/ab_model.dart';
+import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:get/get.dart';
 
 /// UU 布局外壳：左侧导航 + 右侧页面区。
@@ -31,7 +33,7 @@ class UuShell extends StatefulWidget {
 }
 
 class _UuShellState extends State<UuShell> {
-  /// 设置页里侧栏只保留“返回首页”
+  /// 设置页里侧栏的“返回首页”
   static const int _kBackIndex = -2;
 
   int _navIndex = 0;
@@ -42,50 +44,97 @@ class _UuShellState extends State<UuShell> {
     _navIndex = gFFI.peerTabModel.currentTab;
   }
 
-  /// 导航项：只在 PeerTabModel 启用的面板里生成
-  List<UuNavItem> _navItems() {
+  /// 首页导航项：只在 PeerTabModel 启用的面板里生成
+  List<UuNavItem> _homeNavItems() {
     final model = gFFI.peerTabModel;
     final items = <UuNavItem>[];
-    void add(int index, IconData icon, String label) {
-      if (index >= 0 && index < model.isEnabled.length && model.isEnabled[index]) {
-        items.add(UuNavItem(icon: icon, label: label, index: index));
-      }
+    for (var i = 0; i < PeerTabModel.maxTabCount; i++) {
+      if (i >= model.isEnabled.length || !model.isEnabled[i]) continue;
+      items.add(UuNavItem(
+        icon: model.tabIcon(i),
+        label: model.tabTooltip(i),
+        index: i,
+      ));
     }
-
-    add(0, Icons.history, translate('Recent sessions'));
-    add(1, Icons.star_border_rounded, translate('Favorites'));
-    add(2, Icons.explore_outlined, translate('Discovered'));
-    add(3, Icons.contacts_outlined, translate('Address book'));
-    add(4, Icons.folder_outlined, translate('Accessible devices'));
     return items;
   }
 
-  void _onNav(int index) {
+  /// 设置页导航项：直接映射 DesktopSettingPage.tabKeys
+  List<UuNavItem> _settingsNavItems() {
+    final items = <UuNavItem>[
+      const UuNavItem(
+        icon: Icons.arrow_back_rounded,
+        label: '返回首页',
+        index: _kBackIndex,
+      ),
+    ];
+    final keys = DesktopSettingPage.tabKeys;
+    for (var i = 0; i < keys.length; i++) {
+      items.add(UuNavItem(
+        icon: _settingsIcon(keys[i]),
+        label: _settingsLabel(keys[i]),
+        index: i,
+      ));
+    }
+    return items;
+  }
+
+  static IconData _settingsIcon(SettingsTabKey key) {
+    switch (key) {
+      case SettingsTabKey.general:
+        return Icons.tune;
+      case SettingsTabKey.safety:
+        return Icons.shield_outlined;
+      case SettingsTabKey.network:
+        return Icons.lan_outlined;
+      case SettingsTabKey.display:
+        return Icons.desktop_windows_outlined;
+      case SettingsTabKey.plugin:
+        return Icons.extension_outlined;
+      case SettingsTabKey.account:
+        return Icons.person_outline;
+      case SettingsTabKey.printer:
+        return Icons.print_outlined;
+      case SettingsTabKey.about:
+        return Icons.info_outline;
+    }
+  }
+
+  static String _settingsLabel(SettingsTabKey key) {
+    switch (key) {
+      case SettingsTabKey.general:
+        return translate('General');
+      case SettingsTabKey.safety:
+        return translate('Security');
+      case SettingsTabKey.network:
+        return translate('Network');
+      case SettingsTabKey.display:
+        return translate('Display');
+      case SettingsTabKey.plugin:
+        return translate('Plugin');
+      case SettingsTabKey.account:
+        return translate('Account');
+      case SettingsTabKey.printer:
+        return translate('Printer');
+      case SettingsTabKey.about:
+        return translate('About');
+    }
+  }
+
+  void _onHomeNav(int index) {
+    setState(() => _navIndex = index);
+    gFFI.peerTabModel.setCurrentTab(index);
+    widget.controller.jumpToByKey(kTabLabelHomePage);
+  }
+
+  void _onSettingsNav(int index) {
     if (index == _kBackIndex) {
       widget.controller.jumpToByKey(kTabLabelHomePage);
       return;
     }
-    setState(() => _navIndex = index);
-    gFFI.peerTabModel.setCurrentTab(index);
-    // 切回首页 tab
-    widget.controller.jumpToByKey(kTabLabelHomePage);
-    // 各面板的首次加载逻辑参考 PeerTabPage.handleTabSelection
-    switch (index) {
-      case 0:
-        bind.mainLoadRecentPeers();
-        break;
-      case 1:
-        bind.mainLoadFavPeers();
-        break;
-      case 2:
-        bind.mainLoadLanPeers();
-        break;
-      case 3:
-        gFFI.abModel.pullAb(force: ForcePullAb.listAndCurrent, quiet: false);
-        break;
-      case 4:
-        gFFI.groupModel.pull(force: true);
-        break;
+    final keys = DesktopSettingPage.tabKeys;
+    if (index >= 0 && index < keys.length) {
+      DesktopSettingPage.switch2page(keys[index]);
     }
   }
 
@@ -103,29 +152,29 @@ class _UuShellState extends State<UuShell> {
 
   @override
   Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
     return Obx(() {
       final isHome = _isHomeSelected();
+      // 设置页高亮：当前选中的分页在 tabKeys 里的下标
+      int settingsSelected = -1;
+      if (!isHome) {
+        final rx = DesktopSettingPage.currentTabRx;
+        if (rx != null) {
+          settingsSelected = DesktopSettingPage.tabKeys.indexOf(rx.value);
+        }
+      }
       return Row(
         children: [
           UuSidebar(
-            // 设置页自带左侧导航，这里只留一个返回入口，避免两套导航并排
-            items: isHome
-                ? _navItems()
-                : const [
-                    UuNavItem(
-                      icon: Icons.arrow_back_rounded,
-                      label: '返回首页',
-                      index: _kBackIndex,
-                    ),
-                  ],
-            selectedIndex: isHome ? _navIndex : -1,
-            onSelect: _onNav,
+            items: isHome ? _homeNavItems() : _settingsNavItems(),
+            selectedIndex: isHome ? _navIndex : settingsSelected,
+            onSelect: isHome ? _onHomeNav : _onSettingsNav,
             onSettings: isHome ? _openSettings : null,
           ),
-          Container(width: 1, color: UuTheme.borderLight),
+          Container(width: 1, color: p.borderLight),
           Expanded(
             child: ColoredBox(
-              color: UuTheme.windowBg,
+              color: p.windowBg,
               child: widget.pageView,
             ),
           ),
@@ -135,10 +184,10 @@ class _UuShellState extends State<UuShell> {
   }
 }
 
-/// UU 首页：连接卡片 + 设备面板。
+/// UU 首页：连接卡片 + 设备网格。
 ///
-/// 设备面板直接复用 `PeerTabPage`（搜索、网格、右键菜单、地址簿全都在），
-/// 只是把内部那排小图标开关隐藏掉，改由左侧导航切换。
+/// 设备数据仍然来自各 Peers 模型（最近/收藏/局域网/地址簿/分组），
+/// 只把卡片换成了 UU 外观。
 class UuHomePage extends StatefulWidget {
   const UuHomePage({Key? key}) : super(key: key);
 
@@ -148,8 +197,37 @@ class UuHomePage extends StatefulWidget {
 
 class _UuHomePageState extends State<UuHomePage>
     with AutomaticKeepAliveClientMixin {
+  final _searchController = TextEditingController();
+
   @override
   bool get wantKeepAlive => true;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _refresh(PeerTabIndex tab) {
+    switch (tab) {
+      case PeerTabIndex.recent:
+        bind.mainLoadRecentPeers();
+        break;
+      case PeerTabIndex.fav:
+        bind.mainLoadFavPeers();
+        break;
+      case PeerTabIndex.lan:
+        bind.mainLoadLanPeers();
+        bind.mainDiscover();
+        break;
+      case PeerTabIndex.ab:
+        gFFI.abModel.pullAb(force: ForcePullAb.listAndCurrent, quiet: false);
+        break;
+      case PeerTabIndex.group:
+        gFFI.groupModel.pull(force: true);
+        break;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -163,23 +241,109 @@ class _UuHomePageState extends State<UuHomePage>
           offstage: true,
           child: DesktopHomePage(),
         ),
-        Container(
-          color: UuTheme.windowBg,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(24, 20, 24, 0),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: UuConnectCard(),
+        AnimatedBuilder(
+          animation: gFFI.peerTabModel,
+          builder: (context, _) {
+            final tabIndex = gFFI.peerTabModel.currentTab.clamp(0, 4);
+            final tab = PeerTabIndex.values[tabIndex];
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(24, 20, 24, 0),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: UuConnectCard(),
+                  ),
                 ),
-              ),
-              const Expanded(child: PeerTabPage(showSwitchBar: false)),
-            ],
-          ),
+                _buildToolbar(context, tab),
+                Expanded(
+                  child: UuPeerGrid(
+                    key: ValueKey('uu-grid-${tab.index}'),
+                    tab: tab,
+                    searchText: _searchController.text,
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ],
+    );
+  }
+
+  Widget _buildToolbar(BuildContext context, PeerTabIndex tab) {
+    final p = UuPalette.of(context);
+    final title = translate(PeerTabModel.tabNames[tab.index]);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 10),
+      child: Row(
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: UuTheme.fontTitle,
+              fontWeight: FontWeight.w600,
+              color: p.textPrimary,
+            ),
+          ),
+          const Spacer(),
+          _searchBox(p),
+          const SizedBox(width: 6),
+          Tooltip(
+            message: translate('Refresh'),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(4),
+              onTap: () => _refresh(tab),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(Icons.refresh, size: 18, color: p.textSecondary),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _searchBox(UuPalette p) {
+    return Container(
+      width: 220,
+      height: 32,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: p.panel,
+        borderRadius: UuTheme.borderRadiusContainer,
+        border: Border.all(color: p.borderLight),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.search, size: 16, color: p.textPlaceholder),
+          const SizedBox(width: 4),
+          Expanded(
+            child: TextField(
+              controller: _searchController,
+              onChanged: (_) => setState(() {}),
+              style: TextStyle(fontSize: 13, color: p.textPrimary),
+              cursorColor: p.brand,
+              decoration: InputDecoration(
+                isDense: true,
+                filled: false,
+                border: InputBorder.none,
+                hintText: '搜索设备',
+                hintStyle:
+                    TextStyle(fontSize: 13, color: p.textPlaceholder),
+                contentPadding: EdgeInsets.zero,
+              ),
+            ).workaroundFreezeLinuxMint(),
+          ),
+          if (_searchController.text.isNotEmpty)
+            InkWell(
+              onTap: () => setState(_searchController.clear),
+              child: Icon(Icons.close, size: 14, color: p.textTertiary),
+            ),
+        ],
+      ),
     );
   }
 }

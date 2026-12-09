@@ -63,6 +63,11 @@ enum SettingsTabKey {
 
 class DesktopSettingPage extends StatefulWidget {
   final SettingsTabKey initialTabkey;
+
+  /// 是否显示页面自带的左侧导航。
+  /// UU 布局里由主侧栏承担导航，这里传 false 只渲染内容区。
+  final bool showLeftNav;
+
   static final List<SettingsTabKey> tabKeys = [
     SettingsTabKey.general,
     if (!isWeb &&
@@ -83,7 +88,19 @@ class DesktopSettingPage extends StatefulWidget {
     SettingsTabKey.about,
   ];
 
-  DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
+  DesktopSettingPage({
+    Key? key,
+    required this.initialTabkey,
+    this.showLeftNav = true,
+  }) : super(key: key);
+
+  /// 当前选中的设置分页（UU 侧栏高亮用）。设置页没打开时返回 null。
+  static Rx<SettingsTabKey>? get currentTabRx {
+    if (Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+      return Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
+    }
+    return null;
+  }
 
   @override
   State<DesktopSettingPage> createState() =>
@@ -280,16 +297,18 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
       backgroundColor: Theme.of(context).colorScheme.surface,
       body: _buildBlock(
         children: <Widget>[
-          SizedBox(
-            width: _kTabWidth,
-            child: Column(
-              children: [
-                _header(context),
-                Flexible(child: _listView(tabs: _settingTabs())),
-              ],
+          if (widget.showLeftNav) ...[
+            SizedBox(
+              width: _kTabWidth,
+              child: Column(
+                children: [
+                  _header(context),
+                  Flexible(child: _listView(tabs: _settingTabs())),
+                ],
+              ),
             ),
-          ),
-          const VerticalDivider(width: 1),
+            const VerticalDivider(width: 1),
+          ],
           Expanded(
             child: Container(
               color: Theme.of(context).scaffoldBackgroundColor,

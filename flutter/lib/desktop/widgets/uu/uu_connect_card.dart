@@ -65,6 +65,7 @@ class _UuConnectCardState extends State<UuConnectCard> {
 
   @override
   Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
     return LayoutBuilder(builder: (context, constraints) {
       // 窗口窄的时候（侧栏占掉 220）把按钮折到下一行，避免溢出
       final narrow = constraints.maxWidth < 560;
@@ -72,52 +73,52 @@ class _UuConnectCardState extends State<UuConnectCard> {
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildIdField(),
+                _buildIdField(context),
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    Expanded(child: _primaryButton()),
+                    Expanded(child: _primaryButton(context)),
                     const SizedBox(width: 8),
-                    _moreButton(),
+                    _moreButton(context),
                   ],
                 ),
               ],
             )
           : Row(
               children: [
-                Expanded(child: _buildIdField()),
+                Expanded(child: _buildIdField(context)),
                 const SizedBox(width: 10),
-                _primaryButton(),
+                _primaryButton(context),
                 const SizedBox(width: 8),
-                _moreButton(),
+                _moreButton(context),
               ],
             );
       return Container(
         constraints: const BoxConstraints(maxWidth: 720),
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
         decoration: BoxDecoration(
-          color: UuTheme.panel,
+          color: p.panel,
           borderRadius: UuTheme.borderRadiusContainer,
-          border: Border.all(color: UuTheme.borderLight),
+          border: Border.all(color: p.borderLight),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
+            Text(
               '控制远程设备',
               style: TextStyle(
                 fontSize: UuTheme.fontTitle,
                 fontWeight: FontWeight.w600,
-                color: UuTheme.textPrimary,
+                color: p.textPrimary,
               ),
             ),
             const SizedBox(height: 4),
-            const Text(
+            Text(
               '输入对方 ID 即可发起远程连接',
               style: TextStyle(
                 fontSize: UuTheme.fontCaption,
-                color: UuTheme.textSecondary,
+                color: p.textSecondary,
               ),
             ),
             const SizedBox(height: 14),
@@ -128,7 +129,8 @@ class _UuConnectCardState extends State<UuConnectCard> {
     });
   }
 
-  Widget _buildIdField() {
+  Widget _buildIdField(BuildContext context) {
+    final p = UuPalette.of(context);
     return SizedBox(
       height: 44,
       child: TextField(
@@ -139,28 +141,30 @@ class _UuConnectCardState extends State<UuConnectCard> {
         keyboardType: TextInputType.visiblePassword,
         maxLines: 1,
         inputFormatters: [IDTextInputFormatter()],
-        style: const TextStyle(fontSize: UuTheme.fontBody),
-        cursorColor: UuTheme.brand,
-        decoration: const InputDecoration(
+        style: TextStyle(fontSize: UuTheme.fontBody, color: p.textPrimary),
+        cursorColor: p.brand,
+        decoration: InputDecoration(
           hintText: '输入对方 ID',
           prefixIcon: Icon(Icons.computer_outlined,
-              size: 18, color: UuTheme.textTertiary),
-          prefixIconConstraints: BoxConstraints(minWidth: 38),
-          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              size: 18, color: p.textTertiary),
+          prefixIconConstraints: const BoxConstraints(minWidth: 38),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         ),
         onSubmitted: (_) => _connect(),
       ).workaroundFreezeLinuxMint(),
     );
   }
 
-  Widget _primaryButton() {
+  Widget _primaryButton(BuildContext context) {
+    final p = UuPalette.of(context);
     return SizedBox(
       height: 44,
       width: 96,
       child: ElevatedButton(
         onPressed: _connect,
         style: ElevatedButton.styleFrom(
-          backgroundColor: UuTheme.brand,
+          backgroundColor: p.brand,
           foregroundColor: Colors.white,
           elevation: 0,
           padding: EdgeInsets.zero,
@@ -173,20 +177,20 @@ class _UuConnectCardState extends State<UuConnectCard> {
     );
   }
 
-  Widget _moreButton() {
+  Widget _moreButton(BuildContext context) {
+    final p = UuPalette.of(context);
     return Container(
       height: 44,
       width: 44,
       decoration: BoxDecoration(
-        color: UuTheme.panel,
+        color: p.panel,
         borderRadius: UuTheme.borderRadiusButton,
-        border: Border.all(color: UuTheme.border),
+        border: Border.all(color: p.border),
       ),
       child: PopupMenuButton<String>(
         tooltip: translate('More'),
         padding: EdgeInsets.zero,
-        icon: const Icon(Icons.more_horiz,
-            size: 18, color: UuTheme.textSecondary),
+        icon: Icon(Icons.more_horiz, size: 18, color: p.textSecondary),
         position: PopupMenuPosition.under,
         onSelected: (v) {
           if (v == 'file') {

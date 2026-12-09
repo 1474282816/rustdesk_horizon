@@ -1,0 +1,203 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/uu_theme.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_peer_card.dart';
+import 'package:flutter_hbb/models/ab_model.dart';
+import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/peer_tab_model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+
+/// 设备网格：按面板类型取对应的 Peers 模型，渲染 UU 卡片。
+///
+/// 数据源和旧界面完全一致（recent / fav / lan / ab / group），
+/// 只是换了一套卡片外观。
+class UuPeerGrid extends StatefulWidget {
+  final PeerTabIndex tab;
+  final String searchText;
+
+  /// 面板里没有设备时的文案
+  final String? emptyText;
+
+  const UuPeerGrid({
+    Key? key,
+    required this.tab,
+    this.searchText = '',
+    this.emptyText,
+  }) : super(key: key);
+
+  @override
+  State<UuPeerGrid> createState() => _UuPeerGridState();
+}
+
+class _UuPeerGridState extends State<UuPeerGrid> {
+  Peers get _model {
+    switch (widget.tab) {
+      case PeerTabIndex.recent:
+        return gFFI.recentPeersModel;
+      case PeerTabIndex.fav:
+        return gFFI.favoritePeersModel;
+      case PeerTabIndex.lan:
+        return gFFI.lanPeersModel;
+      case PeerTabIndex.ab:
+        return gFFI.abModel.peersModel;
+      case PeerTabIndex.group:
+        return gFFI.groupModel.peersModel;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _model.addListener(_onModelChanged);
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant UuPeerGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tab != widget.tab) {
+      // 换面板：把监听挪到新的模型上
+      _detach(oldWidget.tab);
+      _model.addListener(_onModelChanged);
+      _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    _detach(widget.tab);
+    super.dispose();
+  }
+
+  void _detach(PeerTabIndex tab) {
+    Peers model;
+    switch (tab) {
+      case PeerTabIndex.recent:
+        model = gFFI.recentPeersModel;
+        break;
+      case PeerTabIndex.fav:
+        model = gFFI.favoritePeersModel;
+        break;
+      case PeerTabIndex.lan:
+        model = gFFI.lanPeersModel;
+        break;
+      case PeerTabIndex.ab:
+        model = gFFI.abModel.peersModel;
+        break;
+      case PeerTabIndex.group:
+        model = gFFI.groupModel.peersModel;
+        break;
+    }
+    model.removeListener(_onModelChanged);
+  }
+
+  void _onModelChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _load() {
+    switch (widget.tab) {
+      case PeerTabIndex.recent:
+        bind.mainLoadRecentPeers();
+        break;
+      case PeerTabIndex.fav:
+        bind.mainLoadFavPeers();
+        break;
+      case PeerTabIndex.lan:
+        bind.mainLoadLanPeers();
+        bind.mainDiscover();
+        break;
+      case PeerTabIndex.ab:
+        gFFI.abModel.pullAb(force: ForcePullAb.listAndCurrent, quiet: false);
+        break;
+      case PeerTabIndex.group:
+        gFFI.groupModel.pull(force: true);
+        break;
+    }
+  }
+
+  List<Peer> get _peers {
+    final text = widget.searchText.trim().toLowerCase();
+    if (text.isEmpty) return _model.peers;
+    return _model.peers.where((p) {
+      final hay = '${p.id} ${p.alias} ${p.username} ${p.hostname}'.toLowerCase();
+      return hay.contains(text);
+    }).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final peers = _peers;
+    if (peers.isEmpty) {
+      return _emptyState(context);
+    }
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 240,
+        mainAxisExtent: 104,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
+      ),
+      itemCount: peers.length,
+      itemBuilder: (context, i) {
+        final peer = peers[i];
+        return UuPeerCard(
+          key: ValueKey('${widget.tab.index}-${peer.id}'),
+          peer: peer,
+          onConnect: () => connect(context, peer.id),
+          onRemove: _canRemove ? () => _remove(peer) : null,
+        );
+      },
+    );
+  }
+
+  bool get _canRemove =>
+      widget.tab == PeerTabIndex.recent || widget.tab == PeerTabIndex.lan;
+
+  void _remove(Peer peer) {
+    if (widget.tab == PeerTabIndex.recent) {
+      bind.mainRemovePeer(id: peer.id);
+      bind.mainLoadRecentPeers();
+    } else if (widget.tab == PeerTabIndex.lan) {
+      bind.mainRemoveDiscovered(id: peer.id);
+      bind.mainLoadLanPeers();
+    }
+  }
+
+  Widget _emptyState(BuildContext context) {
+    final p = UuPalette.of(context);
+    final text = widget.searchText.trim().isNotEmpty
+        ? '没有匹配的设备'
+        : (widget.emptyText ?? _defaultEmptyText());
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.sentiment_dissatisfied_outlined,
+              size: 44, color: p.textPlaceholder),
+          const SizedBox(height: 12),
+          Text(
+            text,
+            style: TextStyle(fontSize: UuTheme.fontBody, color: p.textTertiary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _defaultEmptyText() {
+    switch (widget.tab) {
+      case PeerTabIndex.recent:
+        return translate('empty_recent_tip');
+      case PeerTabIndex.fav:
+        return translate('empty_favorite_tip');
+      case PeerTabIndex.lan:
+        return translate('empty_lan_tip');
+      case PeerTabIndex.ab:
+        return translate('empty_address_book_tip');
+      case PeerTabIndex.group:
+        return '没有可访问的设备';
+    }
+  }
+}

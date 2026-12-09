@@ -21,8 +21,17 @@ class DesktopTabPage extends StatefulWidget {
   @override
   State<DesktopTabPage> createState() => _DesktopTabPageState();
 
+  /// 是否启用 UU 风格布局（本地选项 uu-layout = N 可关闭）
+  static bool isUuLayoutEnabled() {
+    if (isMacOS || isWeb || kUseCompatibleUiMode) return false;
+    // 被控端只显示本机信息，套侧栏布局没有意义
+    if (bind.isIncomingOnly()) return false;
+    return bind.mainGetLocalOption(key: kOptionUuLayout) != 'N';
+  }
+
   static void onAddSetting(
-      {SettingsTabKey initialPage = SettingsTabKey.general}) {
+      {SettingsTabKey initialPage = SettingsTabKey.general,
+      bool? showLeftNav}) {
     try {
       DesktopTabController tabController = Get.find<DesktopTabController>();
       tabController.add(TabInfo(
@@ -33,6 +42,8 @@ class DesktopTabPage extends StatefulWidget {
           page: DesktopSettingPage(
             key: const ValueKey(kTabLabelSettingPage),
             initialTabkey: initialPage,
+            // UU 布局下由主侧栏导航，设置页不再画自己那排导航
+            showLeftNav: showLeftNav ?? !isUuLayoutEnabled(),
           )));
     } catch (e) {
       debugPrintStack(label: '$e');
@@ -46,12 +57,7 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
   /// 是否使用 UU 风格布局（可用本地选项 `uu-layout = N` 关闭）
   late final bool useUuLayout = _resolveUuLayout();
 
-  static bool _resolveUuLayout() {
-    if (isMacOS || isWeb || kUseCompatibleUiMode) return false;
-    // 被控端只显示本机信息，套侧栏布局没有意义
-    if (bind.isIncomingOnly()) return false;
-    return bind.mainGetLocalOption(key: kOptionUuLayout) != 'N';
-  }
+  static bool _resolveUuLayout() => DesktopTabPage.isUuLayoutEnabled();
 
   _DesktopTabPageState() {
     RemoteCountState.init();

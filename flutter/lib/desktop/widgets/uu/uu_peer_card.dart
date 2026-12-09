@@ -1,0 +1,229 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/formatter/id_formatter.dart';
+import 'package:flutter_hbb/common/uu_theme.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+
+/// UU 风格的设备卡片。
+///
+/// 只负责展示和两个动作（连接、更多菜单），数据由调用方传入，
+/// 不自己加载，方便在不同面板里复用。
+class UuPeerCard extends StatefulWidget {
+  final Peer peer;
+  final VoidCallback onConnect;
+  final VoidCallback? onRemove;
+
+  const UuPeerCard({
+    Key? key,
+    required this.peer,
+    required this.onConnect,
+    this.onRemove,
+  }) : super(key: key);
+
+  @override
+  State<UuPeerCard> createState() => _UuPeerCardState();
+}
+
+class _UuPeerCardState extends State<UuPeerCard> {
+  bool _hovering = false;
+
+  String get _title =>
+      widget.peer.alias.isNotEmpty ? widget.peer.alias : formatID(widget.peer.id);
+
+  String get _subtitle {
+    final p = widget.peer;
+    if (p.alias.isNotEmpty) return formatID(p.id);
+    final name = [
+      if (p.username.isNotEmpty) p.username,
+      if (p.hostname.isNotEmpty) p.hostname,
+    ].join('@');
+    return name.isEmpty ? formatID(p.id) : name;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovering = true),
+      onExit: (_) => setState(() => _hovering = false),
+      child: GestureDetector(
+        onDoubleTap: widget.onConnect,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          height: 104,
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          decoration: BoxDecoration(
+            color: p.panel,
+            borderRadius: UuTheme.borderRadiusContainer,
+            border: Border.all(
+              color: _hovering ? p.brandBorder : p.borderLight,
+            ),
+            boxShadow: _hovering
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.08),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  _platformIcon(p),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: UuTheme.fontBody,
+                        fontWeight: FontWeight.w600,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                  ),
+                  _statusDot(p),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                _subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: UuTheme.fontCaption,
+                  color: p.textTertiary,
+                ),
+              ),
+              const Spacer(),
+              Row(
+                children: [
+                  Text(
+                    translate(widget.peer.online ? 'Online' : 'Offline'),
+                    style: TextStyle(
+                      fontSize: UuTheme.fontCaption,
+                      color: widget.peer.online ? p.success : p.textPlaceholder,
+                    ),
+                  ),
+                  const Spacer(),
+                  // 悬停才出现“连接 / 更多”，平时留空保持卡片高度稳定
+                  if (_hovering) ...[
+                    _connectButton(p),
+                    const SizedBox(width: 4),
+                    _menuButton(p),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statusDot(UuPalette p) {
+    return Container(
+      width: 8,
+      height: 8,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: widget.peer.online ? p.success : p.offline,
+      ),
+    );
+  }
+
+  /// 平台图标。assets 里的 svg 是白色描边（原本画在深色底上），
+  /// 这里统一用文字色重绘，浅色/深色主题下都看得见。
+  Widget _platformIcon(UuPalette p) {
+    final platform = widget.peer.platform;
+    String? name;
+    if (platform.isEmpty) {
+      name = null;
+    } else if (platform == kPeerPlatformMacOS) {
+      name = 'mac';
+    } else if (platform == kPeerPlatformLinux) {
+      name = 'linux';
+    } else if (platform == kPeerPlatformAndroid) {
+      name = 'android';
+    } else {
+      name = 'win';
+    }
+    if (name == null) return const SizedBox(width: 18, height: 18);
+    return SvgPicture.asset(
+      'assets/$name.svg',
+      width: 18,
+      height: 18,
+      colorFilter: ColorFilter.mode(p.textSecondary, BlendMode.srcIn),
+    );
+  }
+
+  Widget _connectButton(UuPalette p) {
+    return SizedBox(
+      height: 24,
+      child: ElevatedButton(
+        onPressed: widget.onConnect,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: p.brand,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          minimumSize: const Size(0, 24),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape:
+              RoundedRectangleBorder(borderRadius: UuTheme.borderRadiusButton),
+        ),
+        child: Text(
+          translate('Connect'),
+          style: const TextStyle(fontSize: 12),
+        ),
+      ),
+    );
+  }
+
+  Widget _menuButton(UuPalette p) {
+    return SizedBox(
+      width: 24,
+      height: 24,
+      child: PopupMenuButton<String>(
+        tooltip: translate('More'),
+        padding: EdgeInsets.zero,
+        iconSize: 16,
+        icon: Icon(Icons.more_horiz, size: 16, color: p.textSecondary),
+        position: PopupMenuPosition.under,
+        onSelected: (v) {
+          if (v == 'copy') {
+            Clipboard.setData(ClipboardData(text: widget.peer.id));
+            showToast(translate('Copied'));
+          } else if (v == 'remove') {
+            widget.onRemove?.call();
+          }
+        },
+        itemBuilder: (context) => [
+          PopupMenuItem(
+            value: 'copy',
+            height: 34,
+            child: Text(translate('Copy ID'),
+                style: const TextStyle(fontSize: 13)),
+          ),
+          if (widget.onRemove != null)
+            PopupMenuItem(
+              value: 'remove',
+              height: 34,
+              child: Text(
+                translate('Delete'),
+                style: TextStyle(fontSize: 13, color: p.danger),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
