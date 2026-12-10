@@ -9,6 +9,9 @@ on:
       upload-tag:
         type: string
         default: "nightly"
+      publish-release:
+        type: boolean
+        default: true
 
 # NOTE: F-Droid builder script 'flutter/build_fdroid.sh' reads environment
 # variables from this workflow!
@@ -45,6 +48,7 @@ env:
   ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
   MACOS_P12_BASE64: "${{ secrets.MACOS_P12_BASE64 }}"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
+  PUBLISH_RELEASE: "${{ inputs.publish-release }}"
   SIGN_BASE_URL: "${{ secrets.SIGN_BASE_URL }}-2"
 
 jobs:
@@ -273,52 +277,13 @@ jobs:
 
       - name: Publish Release
         uses: softprops/action-gh-release@v1
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         with:
           prerelease: false
           tag_name: ${{ env.TAG_NAME }}
-          body: |
-            ## Download Guide
-
-            ### Windows
-            | File | Description |
-            |------|-------------|
-            | `fulldesk-*.exe` | Portable x86_64 (Flutter) |
-            | `fulldesk-*.msi` | Installer x86_64 |
-            | `fulldesk-*-sciter.exe` | Portable i686 (Sciter, 32-bit legacy) |
-
-            ### macOS
-            | File | Description |
-            |------|-------------|
-            | `fulldesk-*-x86_64.dmg` | Intel |
-            | `fulldesk-*-aarch64.dmg` | Apple Silicon (M1/M2) |
-
-            ### Android
-            | File | Description |
-            |------|-------------|
-            | `fulldesk-*-aarch64.apk` | ARM64 (most modern phones) |
-            | `fulldesk-*-armv7.apk` | ARMv7 (older phones) |
-            | `fulldesk-*-x86_64.apk` | x86_64 (emulator) |
-            | `fulldesk-*-universal.apk` | All architectures |
-
-            ### Linux
-            | File | Description |
-            |------|-------------|
-            | `fulldesk-*-x86_64.deb` | Debian/Ubuntu x86_64 |
-            | `fulldesk-*-aarch64.deb` | Debian/Ubuntu ARM64 |
-            | `fulldesk-*-x86_64.rpm` | Fedora x86_64 |
-            | `fulldesk-*-aarch64.rpm` | Fedora ARM64 |
-            | `fulldesk-*-x86_64-suse.rpm` | OpenSUSE |
-            | `fulldesk-*-x86_64.zst` | Arch Linux |
-            | `fulldesk-*-x86_64.AppImage` / `aarch64.AppImage` | AppImage (universal) |
-            | `fulldesk-*-x86_64.flatpak` / `aarch64.flatpak` | Flatpak |
-            | `fulldesk-*-x86_64-sciter.deb` | Sciter legacy (x86_64) |
-            | `fulldesk-*-armv7-sciter.deb` | Sciter legacy (ARM) |
-
-            ### iOS
-            | File | Description |
-            |------|-------------|
-            | `fulldesk-*.ipa` | Unsigned IPA (re-sign with your Apple Developer cert) |
+          # 用 body_path 而不是内联 body：多个 job 都会往同一个 release 上传文件，
+          # 内联 body 会被后完成的 job 覆盖成同一段英文模板。抽成文件后只此一份。
+          body_path: .github/release-notes.md
           files: |
             ./SignOutput/fulldesk-*.msi
             ./SignOutput/fulldesk-*.exe
@@ -467,7 +432,7 @@ jobs:
 
       - name: Publish Release
         uses: softprops/action-gh-release@v1
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         with:
           prerelease: false
           tag_name: ${{ env.TAG_NAME }}
@@ -597,7 +562,7 @@ jobs:
           path: flutter/build/ios/iphoneos/fulldesk-*.ipa
 
       - name: Publish IPA package
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -811,7 +776,7 @@ jobs:
           done
 
       - name: Publish DMG package
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -843,6 +808,7 @@ jobs:
           tar czf fulldesk-${{ env.VERSION }}-unsigned.tar.gz *.dmg windows-x86_64
 
       - name: Publish unsigned app
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -1124,7 +1090,7 @@ jobs:
           path: ${{steps.sign-fulldesk.outputs.signedReleaseFile}}
 
       - name: Publish signed apk package
-        if: env.ANDROID_SIGNING_KEY != null && env.UPLOAD_ARTIFACT == 'true'
+        if: env.ANDROID_SIGNING_KEY != null && env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -1133,7 +1099,7 @@ jobs:
             ${{steps.sign-fulldesk.outputs.signedReleaseFile}}
 
       - name: Publish unsigned apk package
-        if: env.ANDROID_SIGNING_KEY == null && env.UPLOAD_ARTIFACT == 'true'
+        if: env.ANDROID_SIGNING_KEY == null && env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -1308,7 +1274,7 @@ jobs:
           path: ${{steps.sign-fulldesk.outputs.signedReleaseFile}}
 
       - name: Publish signed apk package
-        if: env.ANDROID_SIGNING_KEY != null && env.UPLOAD_ARTIFACT == 'true'
+        if: env.ANDROID_SIGNING_KEY != null && env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -1317,7 +1283,7 @@ jobs:
             ${{steps.sign-fulldesk.outputs.signedReleaseFile}}
 
       - name: Publish unsigned apk package
-        if: env.ANDROID_SIGNING_KEY == null && env.UPLOAD_ARTIFACT == 'true'
+        if: env.ANDROID_SIGNING_KEY == null && env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -1618,7 +1584,7 @@ jobs:
             done
 
       - name: Publish debian/rpm package
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -1662,7 +1628,7 @@ jobs:
           done
 
       - name: Publish archlinux package
-        if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
+        if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -1882,7 +1848,7 @@ jobs:
           done
 
       - name: Publish debian package
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -1947,7 +1913,7 @@ jobs:
           done
 
       - name: Publish appimage package
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -2031,6 +1997,7 @@ jobs:
             flatpak build-bundle ./repo fulldesk-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.flatpak com.rustdesk.RustDesk
 
       - name: Publish flatpak package
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false
@@ -2103,7 +2070,7 @@ jobs:
           popd
 
       - name: Publish web
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v1
         with:
           prerelease: false

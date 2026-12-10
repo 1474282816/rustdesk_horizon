@@ -1,7 +1,19 @@
 name: Fulldesk Tag Build
 
 on:
+  # 手动触发：可以只打包不发布，用来验证 CI 是否真能出包，
+  # 不用每次都得先打 tag 才能测。
   workflow_dispatch:
+    inputs:
+      upload-tag:
+        description: '版本号（例如 1.0.1），仅手动触发时使用'
+        required: true
+        default: '1.0.0'
+      publish-release:
+        description: '是否创建/更新 GitHub Release（关掉就只产 artifacts）'
+        type: boolean
+        required: false
+        default: false
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -18,4 +30,6 @@ jobs:
     secrets: inherit
     with:
       upload-artifact: true
-      upload-tag: ${{ github.ref_name }}
+      upload-tag: ${{ inputs.upload-tag || github.ref_name }}
+      # tag 推送时默认真发布；手动触发时默认只出包
+      publish-release: ${{ github.event_name == 'push' && true || inputs.publish-release }}

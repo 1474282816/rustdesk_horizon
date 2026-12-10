@@ -159,7 +159,12 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@v1
       with:
-        toolchain: stable
+        # 必须钉版本，不能用 stable。
+        # stable 现在（1.9x）改过类型推断算法（rust-lang/rust#148922），
+        # wl-clipboard-rs 0.9.0 里的 Result<!, _>.collect() 直接编译失败：
+        #   error[E0277]: the trait `FromIterator<()>` is not implemented for `!`
+        # flutter-build.yml 里 Linux 那条一直用 1.75 且能过，这里对齐。
+        toolchain: "1.75"
         targets: ${{ matrix.job.target }}
         components: ''
 
