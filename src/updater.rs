@@ -281,7 +281,7 @@ pub fn get_download_file_from_url(url: &str) -> Option<PathBuf> {
 ///
 /// 顺序和 common::update_source_urls 一致：直连优先，连不上再走反代。
 /// 反代只是把 github.com 前缀换成镜像域名，路径原样保留。
-fn download_url_candidates(url: &str) -> Vec<String> {
+pub(crate) fn download_url_candidates(url: &str) -> Vec<String> {
     use hbb_common::config::LocalConfig;
     let mut out = Vec::new();
     // 与 common::update_source_urls 的镜像选择保持一致

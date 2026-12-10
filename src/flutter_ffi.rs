@@ -2862,8 +2862,12 @@ pub fn main_set_common(_key: String, _value: String) {
             let event_key = "download-new-version".to_owned();
             let data = if let Some(download_file) = get_download_file_from_url(&download_url) {
                 std::fs::remove_file(&download_file).ok();
-                match crate::hbbs_http::downloader::download_file(
-                    download_url,
+                // 必须带上镜像候选：GitHub 直连在国内经常 HEAD 通、数据传到
+                // 几十 KB 就被掐，单源会让下载条永远停在零点几且不报错。
+                // 候选顺序和检查更新那条路径共用同一份配置。
+                let candidates = crate::updater::download_url_candidates(&download_url);
+                match crate::hbbs_http::downloader::download_file_with_candidates(
+                    candidates,
                     Some(PathBuf::from(download_file)),
                     Some(Duration::from_secs(3)),
                 ) {
