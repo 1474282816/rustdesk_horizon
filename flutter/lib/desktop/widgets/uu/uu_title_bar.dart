@@ -58,7 +58,6 @@ class UuTitleBar extends StatelessWidget {
           if (tail != null)
             Material(type: MaterialType.transparency, child: tail!),
           const _UuWindowButtons(),
-          const SizedBox(width: 4),
         ],
       ),
     );
