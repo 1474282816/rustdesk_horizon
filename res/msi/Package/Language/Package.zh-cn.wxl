@@ -1,0 +1,63 @@
+<!--
+简体中文语言包。
+
+WiX 的 UI 扩展（WixToolset.UI.wixext）自带 zh-cn 的 561 条标准对话框文案，
+所以这里只需要覆盖本项目自己的字符串：功能名、快捷方式、卸载项、安装目录页的
+三个勾选项等。没在这里定义的 loc 变量会自动用扩展里的中文版本。
+-->
+<WixLocalization Culture="zh-cn" Codepage="936"
+	xmlns="http://wixtoolset.org/schemas/v4/wxl">
+
+	<String Id="SummaryCodepage" Value="936" />
+	<String Id="ProductLanguage" Value="2052" />
+
+	<!-- 许可协议用中文版 -->
+	<String Id="WixUILicenseRtfFile" Value="License.zh-cn.rtf" />
+
+	<!-- 通用 -->
+	<String Id="DowngradeError" Value="已安装更新版本的 [ProductName]，无法降级安装。" />
+
+	<String Id="AR_Comment" Value="RustDesk" />
+
+	<String Id="F_App" Value="RustDesk" />
+	<String Id="F_App_Desc" Value="RustDesk 主程序。" />
+
+	<String Id="SC_Uninstall" Value="卸载 RustDesk" />
+	<String Id="SC_Uninstall_Desc" Value="从本机移除 RustDesk 及其相关组件" />
+
+	<!-- 客户端相关 -->
+	<String Id="F_Client" Value="客户端" />
+	<String Id="F_Client_Desc" Value="用户界面程序。" />
+	<String Id="F_Client_Plugins" Value="插件" />
+	<String Id="F_Client_Plugins_Desc" Value="客户端插件。" />
+	<String Id="F_LAVFilters" Value="LAV 解码器" />
+	<String Id="F_LAVFilters_Desc" Value="推荐的 DirectShow 解码器，用于获得最佳音视频播放效果。" />
+
+	<String Id="SC_Client" Value="RustDesk" />
+	<String Id="SC_Client_Desc" Value="启动 RustDesk。" />
+
+	<String Id="SC_Client_Tray" Value="RustDesk 托盘" />
+	<String Id="SC_Client_Tray_Desc" Value="启动 RustDesk 托盘。" />
+
+	<!-- 服务端相关 -->
+	<String Id="F_Server" Value="服务端" />
+	<String Id="F_Server_Desc" Value="RustDesk 的服务端部分，提供文件传输等服务。" />
+	<String Id="F_Server_Plugins" Value="插件" />
+	<String Id="F_Server_Plugins_Desc" Value="服务端插件。" />
+
+	<String Id="Service_DisplayName" Value="RustDesk 服务" />
+	<String Id="Service_Description" Value="运行 RustDesk 服务端。" />
+
+	<!-- 安装条件 -->
+	<String Id="LC_OS" Value="[ProductName] 要求操作系统至少为 Windows 7 / Server 2008 R2。" />
+	<String Id="LC_ADMIN" Value="安装 [ProductName] 需要管理员权限。" />
+
+	<!-- 自定义对话框 -->
+	<String Id="AnotherAppDialogTitle" Value="已取消安装" />
+	<String Id="AnotherAppDialogDescription" Value="检测到该程序是通过免安装方式运行的版本，请先卸载它再继续安装。" />
+
+	<String Id="MyInstallDirDlgDesktopShortcuts" Value="创建桌面快捷方式" />
+	<String Id="MyInstallDirDlgStartMenuShortcuts" Value="创建开始菜单快捷方式" />
+	<String Id="MyInstallDirDlgPrinter" Value="安装 RustDesk 打印机" />
+
+</WixLocalization>

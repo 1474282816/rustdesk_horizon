@@ -1048,8 +1048,13 @@ async fn fetch_update_source(url: &str) -> hbb_common::ResultType<(String, Strin
     Ok((tag, html_url))
 }
 
+/// 检查更新。
+///
+/// `manual = true` 表示用户手动点的按钮，无论结果如何都要回传事件
+/// （有新版本 / 已是最新 / 检查失败）；`false` 是启动时自动检查，
+/// 只在发现新版本时回传，避免开机弹一堆提示。
 #[tokio::main(flavor = "current_thread")]
-pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
+pub async fn do_check_software_update_ext(manual: bool) -> hbb_common::ResultType<()> {
     // 依次尝试各个源，第一个成功的就用。
     let mut last_err = None;
     let mut found = None;
@@ -1067,25 +1072,63 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
         }
     }
     let Some((tag, html_url)) = found else {
-        return Err(last_err.unwrap_or_else(|| anyhow!("no update source configured")));
+        let e = last_err.unwrap_or_else(|| anyhow!("no update source configured"));
+        if manual {
+            push_update_event("error", "", &e.to_string(), "");
+        }
+        return Err(e);
     };
 
     if get_version_number(&tag) > get_version_number(crate::VERSION) {
-        #[cfg(feature = "flutter")]
-        {
-            let mut m = HashMap::new();
-            m.insert("name", "check_software_update_finish");
-            m.insert("url", &html_url);
-            if let Ok(data) = serde_json::to_string(&m) {
-                let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
-            }
-        }
+        push_update_event("update", &html_url, "", &tag);
         log::info!("new version available: {}", tag);
         *SOFTWARE_UPDATE_URL.lock().unwrap() = html_url;
     } else {
+        if manual {
+            push_update_event("latest", "", "", &tag);
+        }
         *SOFTWARE_UPDATE_URL.lock().unwrap() = "".to_string();
     }
     Ok(())
+}
+
+pub fn do_check_software_update() -> hbb_common::ResultType<()> {
+    do_check_software_update_ext(false)
+}
+
+/// 用户点"检查更新"按钮时调用。
+///
+/// 和 `check_software_update`（启动时检查）的区别：那个受
+/// `enable-check-update` 开关控制，手动按钮不应该被开关挡住。
+/// 两者都走后台线程 + 事件回传，不做同步调用 —— 检查要连三个源，
+/// 国内直连 GitHub 失败时单次能卡十几秒，同步调用会把 UI 冻住。
+pub fn check_software_update_manual() {
+    if is_custom_client() {
+        return;
+    }
+    std::thread::spawn(move || allow_err!(do_check_software_update_ext(true)));
+}
+
+/// 把检查结果推给 Flutter。
+///
+/// status: update(有新版本) / latest(已是最新) / error(检查失败)
+fn push_update_event(status: &str, url: &str, message: &str, version: &str) {
+    #[cfg(feature = "flutter")]
+    {
+        let mut m = HashMap::new();
+        m.insert("name", "check_software_update_finish");
+        m.insert("status", status);
+        m.insert("url", url);
+        m.insert("message", message);
+        m.insert("version", version);
+        if let Ok(data) = serde_json::to_string(&m) {
+            let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
+        }
+    }
+    #[cfg(not(feature = "flutter"))]
+    {
+        let _ = (status, url, message, version);
+    }
 }
 
 #[inline]

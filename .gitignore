@@ -23,6 +23,8 @@ src/bridge_generated.io.rs
 *deb
 rustdesk
 *.cache
+# Windows 出包中间目录（build.py 会把 flutter Release 拷成 fulldesk/）
+/fulldesk
 # appimage
 appimage/AppDir
 appimage/*.AppImage
@@ -77,3 +79,6 @@ cargo-test.log
 # 自解压包的构建产物，每次 generate.py 都会重写
 libs/portable/app_metadata.toml
 libs/portable/data.bin
+
+# 调试版 CRT，不可再分发，不入库
+RustDeskIddDriver_x64.zip

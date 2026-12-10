@@ -1677,6 +1677,15 @@ pub fn main_get_software_update_url() {
     crate::common::check_software_update();
 }
 
+/// 手动检查更新（设置页按钮）。
+///
+/// 只负责发起，结果通过 `check_software_update_finish` 事件回传
+/// （status: update / latest / error）。检查要连多个更新源，国内直连
+/// GitHub 常超时，同步返回会把 UI 冻住十几秒。
+pub fn main_check_update_manual() {
+    crate::common::check_software_update_manual();
+}
+
 pub fn main_get_home_dir() -> String {
     fs::get_home_as_string()
 }

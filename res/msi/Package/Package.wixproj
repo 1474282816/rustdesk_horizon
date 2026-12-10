@@ -4,6 +4,9 @@
     </IncludeSearchPaths>
     <Configurations>Release</Configurations>
     <Platforms>x64</Platforms>
+    <!-- 只出简体中文包：WiX 会按 Cultures 出对应语言目录。
+         加 en-us 的话产物会变成两个 Package.msi，CI 取包路径还得二选一。 -->
+    <Cultures>zh-cn</Cultures>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="Includes.wxi" />

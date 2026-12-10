@@ -13,6 +13,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
@@ -560,6 +561,7 @@ class _GeneralState extends State<_General> {
         // 更新源选择：国内直连 GitHub API 经常不通，给几个镜像备选。
         // auto 会按内置顺序逐个尝试（直连 -> gh-proxy -> ghproxy.net）。
         if (!isWeb && !bind.isCustomClient()) _UpdateSourcePicker(),
+        if (!isWeb && !bind.isCustomClient()) _CheckUpdateButton(),
         if (isWindows && !bind.isOutgoingOnly())
           _OptionCheckBox(
             context,
@@ -2552,6 +2554,131 @@ Widget _Radio<T>(BuildContext context,
     ).marginOnly(left: _kRadioLeftMargin),
     onTap: () => onChange2?.call(value),
   );
+}
+
+/// 「检查更新」按钮。
+///
+/// 点击后调 Rust 侧发起检查，结果由 `check_software_update_finish` 事件回传
+/// （status: update / latest / error）。之所以不做同步调用：检查要依次试
+/// GitHub 直连和两个镜像，国内网络下单次可能卡十几秒，同步会把 UI 冻住。
+class _CheckUpdateButton extends StatefulWidget {
+  @override
+  State<_CheckUpdateButton> createState() => _CheckUpdateButtonState();
+}
+
+class _CheckUpdateButtonState extends State<_CheckUpdateButton> {
+  static const _eventName = kCheckSoftwareUpdateFinish;
+  static const _handlerName = 'setting_page_check_update';
+
+  bool _checking = false;
+  String _result = '';
+  String _updateUrl = '';
+  Timer? _timeout;
+
+  @override
+  void initState() {
+    super.initState();
+    platformFFI.registerEventHandler(_eventName, _handlerName, (evt) async {
+      if (!mounted) return;
+      final status = evt['status'] as String? ?? '';
+      _timeout?.cancel();
+      // 启动时自动检查只推 update，不推 latest；这里只处理手动触发的结果。
+      setState(() {
+        _checking = false;
+        _updateUrl = '';
+        switch (status) {
+          case 'update':
+            final version = evt['version'] ?? '';
+            _updateUrl = evt['url'] as String? ?? '';
+            _result = '${translate('New version available')}: $version';
+            break;
+          case 'latest':
+            _result = translate('You are up to date');
+            break;
+          case 'error':
+            _result =
+                '${translate('Check failed')}: ${evt['message'] ?? ''}';
+            break;
+          default:
+            _result = '';
+        }
+      });
+    }, replace: true);
+  }
+
+  @override
+  void dispose() {
+    _timeout?.cancel();
+    platformFFI.unregisterEventHandler(_eventName, _handlerName);
+    super.dispose();
+  }
+
+  void _start() {
+    if (_checking) return;
+    setState(() {
+      _checking = true;
+      _result = '';
+      _updateUrl = '';
+    });
+    bind.mainCheckUpdateManual();
+    // 兜底：三个源全超时也要把按钮解开，否则用户只能重开设置页。
+    _timeout?.cancel();
+    _timeout = Timer(const Duration(seconds: 45), () {
+      if (!mounted || !_checking) return;
+      setState(() {
+        _checking = false;
+        _result = '${translate('Check failed')}: timeout';
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 120,
+          child: Text(translate('Check for updates'),
+              style: const TextStyle(fontSize: 12)),
+        ),
+        OutlinedButton(
+          onPressed: _checking ? null : _start,
+          child: _checking
+              ? const SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(translate('Check now'),
+                  style: const TextStyle(fontSize: 12)),
+        ),
+        if (_result.isNotEmpty)
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.only(left: 8),
+              // 发现新版本时让结果文字可点，直接跳 Release 页；
+              // 已是最新 / 检查失败则只显示文字。
+              child: _updateUrl.isEmpty
+                  ? Text(_result,
+                      style: const TextStyle(fontSize: 12),
+                      overflow: TextOverflow.ellipsis)
+                  : InkWell(
+                      onTap: () => handleUpdate(_updateUrl),
+                      child: Text(
+                        '$_result → ${translate('Update')}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          decoration: TextDecoration.underline,
+                          color: _accentColorOf(context),
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+            ),
+          ),
+      ],
+    ).marginOnly(left: _kContentHMargin, top: 4, bottom: 4);
+  }
 }
 
 /// 更新源选择器。

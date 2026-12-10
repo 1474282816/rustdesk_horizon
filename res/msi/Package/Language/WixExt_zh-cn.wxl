@@ -1,0 +1,23 @@
+<!--
+WiX 扩展（Firewall / Util）的简体中文文案。
+
+UI 扩展自己带 zh-cn，但 Firewall 扩展只带 en-us/es-es/ja-jp/pl-pl。
+不补这一份，中文安装包里防火墙自定义动作的进度文字会回落成英文。
+-->
+<WixLocalization Culture="zh-cn"
+	xmlns="http://wixtoolset.org/schemas/v4/wxl">
+
+	<String Id="msierrFirewallCannotConnect" Overridable="yes" Value="无法连接 Windows 防火墙。([2]   [3]   [4]   [5])" />
+
+	<String Id="WixSchedFirewallExceptionsInstall" Overridable="yes" Value="正在配置 Windows 防火墙" />
+	<String Id="WixSchedFirewallExceptionsUninstall" Overridable="yes" Value="正在配置 Windows 防火墙" />
+	<String Id="WixRollbackFirewallExceptionsInstall" Overridable="yes" Value="正在回滚 Windows 防火墙配置" />
+	<String Id="WixExecFirewallExceptionsInstall" Overridable="yes" Value="正在写入 Windows 防火墙规则" />
+	<String Id="WixRollbackFirewallExceptionsUninstall" Overridable="yes" Value="正在回滚 Windows 防火墙配置" />
+	<String Id="WixExecFirewallExceptionsUninstall" Overridable="yes" Value="正在移除 Windows 防火墙规则" />
+
+	<String Id="msierrSecureObjectsFailedCreateSD" Overridable="yes" Value="无法创建安全描述符 [3]\[4]，错误码：[2]" />
+	<String Id="msierrSecureObjectsFailedSet" Overridable="yes" Value="无法应用对象安全描述符 [3]，错误码：[2]" />
+	<String Id="msierrSecureObjectsUnknownType" Overridable="yes" Value="未知的对象类型 [3]，错误码：[2]" />
+
+</WixLocalization>
