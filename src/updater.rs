@@ -118,8 +118,6 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
 }
 
 fn check_update(manually: bool) -> ResultType<()> {
-    // Disabled for Fulldesk fork – no upstream update server
-    return Ok(());
     #[cfg(target_os = "windows")]
     let is_msi = crate::platform::is_msi_installed()?;
     if !(manually || config::Config::get_bool_option(config::keys::OPTION_ALLOW_AUTO_UPDATE)) {
@@ -135,17 +133,24 @@ fn check_update(manually: bool) -> ResultType<()> {
         log::debug!("No update available.");
     } else {
         let download_url = update_url.replace("tag", "download");
-        let version = download_url.split('/').last().unwrap_or_default();
+        // tag 是 v1.0.1，资产名不带 v；不剥前缀的话下载地址会 404
+        let version = download_url
+            .split('/')
+            .last()
+            .unwrap_or_default()
+            .trim_start_matches('v')
+            .to_string();
         #[cfg(target_os = "windows")]
         let download_url = if cfg!(feature = "flutter") {
+            // 前缀必须是 fulldesk-，和 CI 产物命名一致
             format!(
-                "{}/rustdesk-{}-x86_64.{}",
+                "{}/fulldesk-{}-x86_64.{}",
                 download_url,
                 version,
                 if is_msi { "msi" } else { "exe" }
             )
         } else {
-            format!("{}/rustdesk-{}-x86-sciter.exe", download_url, version)
+            format!("{}/fulldesk-{}-x86-sciter.exe", download_url, version)
         };
         log::debug!("New version available: {}", &version);
         let client = create_http_client_with_url(&download_url);

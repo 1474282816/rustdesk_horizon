@@ -25,11 +25,29 @@ permissions:
   contents: write
 
 jobs:
+  # 先算出版本号，剥掉 git tag 里的 v 前缀。
+  # GitHub Actions 的表达式没有 replace/字符串函数，只能在 shell 里算。
+  # tag v1.0.1 -> 产物 fulldesk-1.0.1-x86_64.exe，和已发布的命名保持一致。
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        shell: bash
+        run: |
+          TAG="${{ inputs.upload-tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
   run-flutter-tag-build:
+    needs: [prepare]
     uses: ./.github/workflows/flutter-build.yml
     secrets: inherit
     with:
       upload-artifact: true
-      upload-tag: ${{ inputs.upload-tag || github.ref_name }}
+      upload-tag: ${{ needs.prepare.outputs.tag }}
+      asset-version: ${{ needs.prepare.outputs.version }}
       # tag 推送时默认真发布；手动触发时默认只出包
       publish-release: ${{ github.event_name == 'push' && true || inputs.publish-release }}

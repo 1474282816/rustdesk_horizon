@@ -3943,9 +3943,34 @@ void earlyAssert() {
 }
 
 void checkUpdate() {
-  // Disabled for Fulldesk fork – prevents false "new version" prompts
-  // from the upstream RustDesk update server.
-  return;
+  // 查本仓库自己的 GitHub Releases（见 src/common.rs 的 UPDATE_REPO）。
+  // 不用上游 api.rustdesk.com：那里返回官方 1.5.x，会一直判定"有新版"，
+  // 并且把用户引去装官方版，等于自我替换。
+  if (bind.isCustomClient()) return;
+  try {
+    // 检查开关在 Rust 侧判断（OPTION_ENABLE_CHECK_UPDATE），这里只管接线。
+    bind.mainGetSoftwareUpdateUrl();
+  } catch (e) {
+    debugPrint('checkUpdate failed: $e');
+  }
+}
+
+/// Rust 侧确认有新版本后，通过 check_software_update_finish 事件把
+/// release 页面 URL 推过来，写进 stateGlobal.updateUrl 让首页横幅显示。
+void registerUpdateEventHandler() {
+  platformFFI.registerEventHandler(
+    kCheckSoftwareUpdateFinish,
+    kCheckSoftwareUpdateFinish,
+    (evt) async {
+      final url = evt['url'];
+      if (url is String && url.isNotEmpty) {
+        stateGlobal.updateUrl.value = url;
+      } else {
+        stateGlobal.updateUrl.value = '';
+      }
+    },
+    replace: true,
+  );
 }
 
 // https://github.com/flutter/flutter/issues/153560#issuecomment-2497160535

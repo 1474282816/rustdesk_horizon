@@ -949,22 +949,28 @@ pub fn check_software_update() {
     }
 }
 
-// No need to check `danger_accept_invalid_cert` for now.
-// Because the url is always `https://api.rustdesk.com/version/latest`.
+/// 本项目自己的发版仓库。上游的 `api.rustdesk.com/version/latest` 不能用了：
+/// 它返回的是官方 RustDesk 的版本号（1.5.x），拿它跟本项目的 1.0.0 比，
+/// 会一直判定"有新版本"，然后把用户引去装官方版，等于自我替换。
+const UPDATE_REPO: &str = "1474282816/rustdesk_horizon";
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    // Disabled for Fulldesk fork
-    return Ok(());
-    #[allow(unreachable_code)]
-    let (request, url) =
-        hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
+    // 查 GitHub Releases 的 latest。匿名请求即可，公开仓库不需要 token。
+    // 注意 GitHub 对未认证请求限流 60 次/小时/IP，一天查一次完全够用。
+    let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
     let proxy_conf = Config::get_socks();
     let tls_url = get_url_for_tls(&url, &proxy_conf);
     let tls_type = get_cached_tls_type(tls_url);
     let is_tls_not_cached = tls_type.is_none();
     let tls_type = tls_type.unwrap_or(TlsType::Rustls);
     let client = create_http_client_async(tls_type, false);
-    let latest_release_response = match client.post(&url).json(&request).send().await {
+    // GitHub 要求带 User-Agent，否则直接 403
+    let req = client
+        .get(&url)
+        .header(reqwest::header::USER_AGENT, "fulldesk-update-check")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+    let latest_release_response = match req.send().await {
         Ok(resp) => {
             upsert_tls_cache(tls_url, tls_type, false);
             resp
@@ -973,7 +979,12 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
             if is_tls_not_cached && err.is_request() {
                 let tls_type = TlsType::NativeTls;
                 let client = create_http_client_async(tls_type, false);
-                let resp = client.post(&url).json(&request).send().await?;
+                let resp = client
+                    .get(&url)
+                    .header(reqwest::header::USER_AGENT, "fulldesk-update-check")
+                    .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+                    .send()
+                    .await?;
                 upsert_tls_cache(tls_url, tls_type, false);
                 resp
             } else {
@@ -981,22 +992,42 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
             }
         }
     };
+    if !latest_release_response.status().is_success() {
+        bail!(
+            "github releases api returned {}",
+            latest_release_response.status()
+        );
+    }
     let bytes = latest_release_response.bytes().await?;
-    let resp: hbb_common::VersionCheckResponse = serde_json::from_slice(&bytes)?;
-    let response_url = resp.url;
-    let latest_release_version = response_url.rsplit('/').next().unwrap_or_default();
+    let resp: serde_json::Value = serde_json::from_slice(&bytes)?;
+    // GitHub 的 tag 通常是 v1.0.1，get_version_number 不认 v 前缀（会解析成 10），
+    // 必须去掉，否则永远判不出新版本。
+    let tag = resp
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim_start_matches('v');
+    let html_url = resp
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if tag.is_empty() || html_url.is_empty() {
+        bail!("unexpected github release payload");
+    }
 
-    if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
+    if get_version_number(tag) > get_version_number(crate::VERSION) {
         #[cfg(feature = "flutter")]
         {
             let mut m = HashMap::new();
             m.insert("name", "check_software_update_finish");
-            m.insert("url", &response_url);
+            m.insert("url", &html_url);
             if let Ok(data) = serde_json::to_string(&m) {
                 let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
             }
         }
-        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
+        log::info!("new version available: {}", tag);
+        *SOFTWARE_UPDATE_URL.lock().unwrap() = html_url;
     } else {
         *SOFTWARE_UPDATE_URL.lock().unwrap() = "".to_string();
     }

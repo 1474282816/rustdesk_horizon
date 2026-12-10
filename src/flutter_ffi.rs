@@ -2775,10 +2775,14 @@ pub fn main_get_common(key: String) -> String {
             }
         } else if key.starts_with("download-file-") {
             let _version = key.replace("download-file-", "");
+            // release 页 URL 最后一段是 tag（v1.0.1），但资产名不带 v
+            // （fulldesk-1.0.1-x86_64.msi）。这里必须剥掉前缀，否则拼出来的
+            // 下载地址 404。前缀也要和 CI 的实际命名对齐：fulldesk- 不是 rustdesk-。
+            let _version = _version.trim_start_matches('v');
             #[cfg(target_os = "windows")]
             return match crate::platform::windows::is_msi_installed() {
-                Ok(true) => format!("rustdesk-{_version}-x86_64.msi"),
-                Ok(false) => format!("rustdesk-{_version}-x86_64.exe"),
+                Ok(true) => format!("fulldesk-{_version}-x86_64.msi"),
+                Ok(false) => format!("fulldesk-{_version}-x86_64.exe"),
                 Err(e) => {
                     log::error!("Failed to check if is msi: {}", e);
                     format!("error:update-failed-check-msi-tip")
@@ -2787,9 +2791,9 @@ pub fn main_get_common(key: String) -> String {
             #[cfg(target_os = "macos")]
             {
                 return if cfg!(target_arch = "x86_64") {
-                    format!("rustdesk-{_version}-x86_64.dmg")
+                    format!("fulldesk-{_version}-x86_64.dmg")
                 } else if cfg!(target_arch = "aarch64") {
-                    format!("rustdesk-{_version}-aarch64.dmg")
+                    format!("fulldesk-{_version}-aarch64.dmg")
                 } else {
                     "error:unsupported".to_owned()
                 };

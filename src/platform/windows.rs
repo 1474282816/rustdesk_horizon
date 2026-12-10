@@ -4465,7 +4465,11 @@ pub fn is_msi_installed() -> std::io::Result<bool> {
         "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
         crate::get_app_name()
     ))?;
-    Ok(1 == uninstall_key.get_value::<u32, _>("WindowsInstaller")?)
+    // 用 exe 安装（install.bat / 自解压包）时不会写这个值，
+    // 以前这里 `?` 直接把它变成 Err，导致自动更新一上来就失败。
+    // 缺省按"非 MSI 安装"处理：没有这个键就是 exe 装的。
+    let is_msi: u32 = uninstall_key.get_value("WindowsInstaller").unwrap_or(0);
+    Ok(is_msi == 1)
 }
 
 pub fn is_cur_exe_the_installed() -> bool {

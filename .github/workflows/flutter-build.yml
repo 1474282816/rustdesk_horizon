@@ -12,6 +12,11 @@ on:
       publish-release:
         type: boolean
         default: true
+      # 不带 v 的版本号，用于产物命名。留空则回退到 upload-tag。
+      # 必须和 TAG_NAME 分开：tag 是 v1.0.1，文件名是 fulldesk-1.0.1-*.exe。
+      asset-version:
+        type: string
+        default: ""
 
 # NOTE: F-Droid builder script 'flutter/build_fdroid.sh' reads environment
 # variables from this workflow!
@@ -33,6 +38,10 @@ env:
   # for arm64 linux because official Dart SDK does not work
   FLUTTER_ELINUX_VERSION: "3.16.9"
   TAG_NAME: "${{ inputs.upload-tag }}"
+  # git tag 是 v1.0.1，但资产名和版本号都不带 v（fulldesk-1.0.1-x86_64.exe）。
+  # 两者必须分清：TAG_NAME 用于 Release 的 tag_name，VERSION 用于文件名。
+  # 之前 VERSION 直接取 tag，导致 CI 产物叫 fulldesk-v1.0.1-*.exe，
+  # 而自动更新按 fulldesk-1.0.1-* 去下载，永远 404。
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
   # vcpkg version: 2025.08.27
   # If we change the `VCPKG COMMIT_ID`, please remember:
@@ -42,7 +51,7 @@ env:
   # 2. Update the `VCPKG_COMMIT_ID` in `ci.yml` and `playground.yml`.
   VCPKG_COMMIT_ID: "120deac3062162151622ca4860575a33844ba10b"
   ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836" # 2025.01.13, got "/opt/artifacts/vcpkg/vcpkg: No such file or directory" with latest version
-  VERSION: "${{ inputs.upload-tag != 'nightly' && inputs.upload-tag || '1.0.0' }}"
+  VERSION: "${{ inputs.asset-version != '' && inputs.asset-version || (inputs.upload-tag != 'nightly' && inputs.upload-tag || '1.0.0') }}"
   NDK_VERSION: "r27c"
   #signing keys env variable checks
   ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"

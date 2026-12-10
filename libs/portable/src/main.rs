@@ -191,10 +191,16 @@ fn main() {
     // 超级屏菜单永远出不来（showSuperScreenMenu 要求 isInstalled && isRustDeskIdd）。
     // 需要纯便携跑法时加 --portable。
     let portable_mode = args.contains(&"--portable".to_owned());
+    // 自动更新时，Rust 侧会拿下载好的新包以 `--update` 拉起（见
+    // src/updater.rs 的 update_new_version / flutter_ffi.rs 的 update-me）。
+    // 这个包本身是自解压安装器，收到 --update 就该走整套安装流程，
+    // 而不是把 --update 透传给解压出来的 rustdesk.exe。
+    let is_update = args.contains(&"--update".to_owned());
     // 只有 Windows 有 install.bat / IDD 驱动这一套，其他平台保持原行为
     let full_install = cfg!(windows)
         && !portable_mode
         && (args.is_empty()
+            || is_update
             || args.contains(&"--full-install".to_owned())
             || args.contains(&"--silent-install".to_owned()));
     let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
@@ -220,7 +226,9 @@ fn main() {
             let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
             let bat = dir.join("install.bat");
             if bat.exists() {
-                run_installer(&bat);
+                // 自动更新时无人值守，必须传 /S 让脚本跳过所有 pause，
+                // 否则提权后的窗口会一直卡在那里等人按键。
+                run_installer(&bat, is_update);
                 return;
             }
             // 包里没带 install.bat（旧包）时退回原行为，至少能跑起来
@@ -240,19 +248,27 @@ fn main() {
 /// 用 `cmd /C start` 而不是直接 Command::new：install.bat 自己会做 UAC 提权，
 /// 提权后的新进程必须独立于当前进程存活，否则当前进程一退出它就跟着死。
 /// 这里不加 CREATE_NO_WINDOW —— 用户需要看到进度和 UAC 提示。
+///
+/// `silent` 为真时追加 /S，脚本里所有 pause 都会被跳过（自动更新场景）。
 #[cfg(windows)]
-fn run_installer(bat: &Path) {
+fn run_installer(bat: &Path, silent: bool) {
     let dir = bat
         .parent()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
+    let bat_s = bat.to_string_lossy().to_string();
+    let cmd_line = if silent {
+        format!("\"{bat_s}\" /S")
+    } else {
+        format!("\"{bat_s}\"")
+    };
     let _ = Command::new("cmd")
-        .args(["/C", "start", "", "/D", &dir, &bat.to_string_lossy()])
+        .args(["/C", "start", "", "/D", &dir, &cmd_line])
         .spawn();
 }
 
 #[cfg(not(windows))]
-fn run_installer(_bat: &Path) {}
+fn run_installer(_bat: &Path, _silent: bool) {}
 
 #[cfg(windows)]
 mod win {

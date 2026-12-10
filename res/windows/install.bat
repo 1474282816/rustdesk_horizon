@@ -12,12 +12,18 @@ rem     installed, and the service path comes from that key)
 rem   - installs driver + service
 rem ============================================================
 
+rem SILENT: pass /S for unattended mode (auto-update), skip all pauses.
+rem Elevation spawns a new process and loses argv, so parse it again there.
+set "SILENT="
+if /i "%~1"=="/S" set "SILENT=1"
+if /i "%~2"=="/S" set "SILENT=1"
+
 if /i "%~1"=="elevated" goto main
 net session >nul 2>&1
 if "%errorlevel%"=="0" goto main
 
 echo Requesting administrator rights...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -ArgumentList 'elevated' -Verb RunAs" 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -ArgumentList @('elevated', '%SILENT%') -Verb RunAs" 2>nul
 if errorlevel 1 goto elev_failed
 exit /b 0
 
@@ -26,7 +32,7 @@ echo.
 echo [ERROR] Could not get administrator rights automatically.
 echo Right-click install.bat and choose "Run as administrator".
 echo.
-pause
+if not defined SILENT pause
 exit /b 1
 
 :main
@@ -100,16 +106,29 @@ echo [6/9] Write install registry (MUST be before the service)...
 reg delete "%REGKEY32%" /f >nul 2>&1
 reg delete "%REGKEY2W%" /f >nul 2>&1
 reg add "%REGKEY%" /f /reg:64 >nul 2>&1
+rem Read version from rustdesk.exe instead of hardcoding it.
+rem A hardcoded value stays stale after upgrading, which makes the
+rem update check see "new version" forever and loop.
+rem Note: wmic is removed from Windows 11 24H2+, use PowerShell instead.
+set "APPVER="
+for /f "delims=" %%v in ('powershell -NoProfile -Command "(Get-Item -LiteralPath '%TARGET%\rustdesk.exe').VersionInfo.FileVersion" 2^>nul') do set "APPVER=%%v"
+if not defined APPVER set "APPVER=1.0.0"
+set "APPVER=%APPVER: =%"
+rem Strip any "+n" suffix (1.0.0+1 -> 1.0.0), keep ARP display clean.
+for /f "tokens=1 delims=+" %%v in ("%APPVER%") do set "APPVER=%%v"
+
 reg add "%REGKEY%" /f /reg:64 /v DisplayName     /t REG_SZ /d "RustDesk" >nul 2>&1
-reg add "%REGKEY%" /f /reg:64 /v DisplayVersion  /t REG_SZ /d "1.0.0" >nul 2>&1
-reg add "%REGKEY%" /f /reg:64 /v Version         /t REG_SZ /d "1.0.0" >nul 2>&1
+reg add "%REGKEY%" /f /reg:64 /v DisplayVersion  /t REG_SZ /d "%APPVER%" >nul 2>&1
+reg add "%REGKEY%" /f /reg:64 /v Version         /t REG_SZ /d "%APPVER%" >nul 2>&1
+reg add "%REGKEY%" /f /reg:64 /v WindowsInstaller /t REG_DWORD /d 0 >nul 2>&1
 reg add "%REGKEY%" /f /reg:64 /v DisplayIcon     /t REG_SZ /d "%TARGET%\rustdesk.exe" >nul 2>&1
 reg add "%REGKEY%" /f /reg:64 /v InstallLocation /t REG_SZ /d "%TARGET%" >nul 2>&1
 reg add "%REGKEY%" /f /reg:64 /v Publisher       /t REG_SZ /d "RustDesk" >nul 2>&1
 reg add "%REGKEY%" /f /reg:64 /v UninstallString /t REG_SZ /d "\"%TARGET%\rustdesk.exe\" --uninstall" >nul 2>&1
 rem also fix the plain "RustDesk" key that older installs left behind
 reg add "%REGKEY2%" /f /reg:64 /v DisplayName     /t REG_SZ /d "RustDesk" >nul 2>&1
-reg add "%REGKEY2%" /f /reg:64 /v DisplayVersion  /t REG_SZ /d "1.0.0" >nul 2>&1
+reg add "%REGKEY2%" /f /reg:64 /v DisplayVersion  /t REG_SZ /d "%APPVER%" >nul 2>&1
+reg add "%REGKEY2%" /f /reg:64 /v WindowsInstaller /t REG_DWORD /d 0 >nul 2>&1
 reg add "%REGKEY2%" /f /reg:64 /v DisplayIcon     /t REG_SZ /d "%TARGET%\rustdesk.exe" >nul 2>&1
 reg add "%REGKEY2%" /f /reg:64 /v InstallLocation /t REG_SZ /d "%TARGET%" >nul 2>&1
 reg add "%REGKEY2%" /f /reg:64 /v Publisher       /t REG_SZ /d "RustDesk" >nul 2>&1
@@ -161,7 +180,7 @@ echo  Then: fully exit RustDesk (tray icon - Exit), open it
 echo  again, reconnect from the other PC, open
 echo  Display menu - Super screen.
 echo.
-pause
+if not defined SILENT pause
 exit /b 0
 
 :bad_package
@@ -176,7 +195,7 @@ echo.
 echo         Extract the WHOLE zip first, then run install.bat
 echo         from inside the extracted folder.
 echo.
-pause
+if not defined SILENT pause
 exit /b 1
 
 :copy_failed
@@ -186,7 +205,7 @@ echo   1) Close RustDesk completely (tray icon - Exit), retry.
 echo   2) Check free space on C:.
 echo   3) Last resort: delete "%TARGET%" manually and retry.
 echo.
-pause
+if not defined SILENT pause
 exit /b 1
 
 :reg_failed
@@ -194,5 +213,5 @@ echo.
 echo [ERROR] Could not write the registry key.
 echo         Administrator rights are required. Retry as admin.
 echo.
-pause
+if not defined SILENT pause
 exit /b 1

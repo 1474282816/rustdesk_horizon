@@ -559,6 +559,8 @@ Widget _keepScaleBuilder(BuildContext context, Widget? child) {
 }
 
 _registerEventHandler() {
+  // 更新检测结果通过事件回传，注册必须早于 checkUpdate() 的调用
+  registerUpdateEventHandler();
   if (isDesktop && desktopType != DesktopType.main) {
     platformFFI.registerEventHandler('theme', 'theme', (evt) async {
       String? dark = evt['dark'];
