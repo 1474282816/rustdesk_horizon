@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
@@ -34,6 +36,17 @@ class _UuPeerGridState extends State<UuPeerGrid> {
   /// 首帧还没拿到数据时为 true，避免直接闪一下“无设备”空状态
   bool _loading = true;
 
+  /// 在线状态轮询。
+  ///
+  /// 为什么必须自己轮询：`peer.online` 只会在收到 `callback_query_onlines`
+  /// 事件时被置位，而这个查询不会自动发生 —— 上游是 peers_view 里的
+  /// `_startCheckOnlines` 在推。UU 这套网格是另写的，没有那段逻辑，
+  /// 结果所有设备永远显示“离线”。
+  Timer? _onlineTimer;
+
+  /// 公共服务器下查询代价高，间隔拉长；自建服务器可以勤快点。
+  Duration _onlineInterval = const Duration(seconds: 20);
+
   Peers get _model {
     switch (widget.tab) {
       case PeerTabIndex.recent:
@@ -54,10 +67,40 @@ class _UuPeerGridState extends State<UuPeerGrid> {
     super.initState();
     _model.addListener(_onModelChanged);
     _load();
+    _initOnlinePolling();
     // 加载请求是异步的，给一个短窗口期；期间仍为空就显示加载态
     Future.delayed(const Duration(milliseconds: 400), () {
       if (mounted && _loading) setState(() => _loading = false);
     });
+  }
+
+  Future<void> _initOnlinePolling() async {
+    try {
+      final isPublic = await bind.mainIsUsingPublicServer();
+      _onlineInterval =
+          isPublic ? const Duration(seconds: 20) : const Duration(seconds: 6);
+    } catch (e) {
+      debugPrint('mainIsUsingPublicServer failed: $e');
+    }
+    if (!mounted) return;
+    _onlineTimer?.cancel();
+    _onlineTimer = Timer.periodic(_onlineInterval, (_) => _queryOnlines());
+  }
+
+  /// 把当前面板里的设备 ID 交给 Rust 查在线状态；
+  /// 结果通过 callback_query_onlines 事件回到 Peers 模型，触发重建。
+  void _queryOnlines() {
+    if (!mounted) return;
+    final ids = _model.peers
+        .map((e) => e.id)
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+    if (ids.isEmpty) return;
+    try {
+      bind.queryOnlines(ids: ids);
+    } catch (e) {
+      debugPrint('queryOnlines failed: $e');
+    }
   }
 
   @override
@@ -73,6 +116,7 @@ class _UuPeerGridState extends State<UuPeerGrid> {
 
   @override
   void dispose() {
+    _onlineTimer?.cancel();
     _detach(widget.tab);
     super.dispose();
   }
@@ -104,6 +148,8 @@ class _UuPeerGridState extends State<UuPeerGrid> {
       setState(() {
         if (_model.peers.isNotEmpty) _loading = false;
       });
+      // 列表刚刷新完立刻查一次，避免新加载的设备一直显示离线
+      if (_model.event == UpdateEvent.load) _queryOnlines();
     }
   }
 

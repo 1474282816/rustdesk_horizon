@@ -175,12 +175,27 @@ class _UuPeerCardState extends State<UuPeerCard> {
                     ),
                   ),
                   const Spacer(),
-                  // 悬停才出现“连接 / 更多”，平时留空保持卡片高度稳定
-                  if (_hovering) ...[
-                    _connectButton(p),
-                    const SizedBox(width: 4),
-                    _menuButton(p),
-                  ],
+                  // 悬停才可见，但**不能**写成 if (_hovering) ... 把它从树上摘掉。
+                  // 原因：点开「更多」菜单后鼠标移到弹层上，卡片收到 onExit
+                  // 触发重建，按钮被卸载；而 PopupMenuButton 在菜单关闭时
+                  // 会先检查 mounted，为 false 就直接 return，onSelected 永远
+                  // 不回调 —— 表现就是菜单点了没反应（加收藏无效就是这个）。
+                  // 用 opacity + IgnorePointer 常驻：状态不丢，点不到也不吃事件。
+                  IgnorePointer(
+                    ignoring: !_hovering,
+                    child: AnimatedOpacity(
+                      opacity: _hovering ? 1 : 0,
+                      duration: const Duration(milliseconds: 90),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _connectButton(p),
+                          const SizedBox(width: 4),
+                          _menuButton(p),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ],
@@ -337,6 +352,9 @@ class _UuPeerCardState extends State<UuPeerCard> {
           favs.add(widget.peer.id);
           await bind.mainStoreFav(favs: favs);
           showToast(translate('Successful'));
+          // 立刻刷新收藏面板，否则要等用户切一次页签才看得到
+          bind.mainLoadFavPeers();
+          widget.onChanged?.call();
         }
         break;
       case 'unfav':
