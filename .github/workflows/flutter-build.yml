@@ -250,6 +250,26 @@ jobs:
           fi
           echo "IDD payload complete."
 
+      # 硬性校验：源码里的版本号必须和 tag 一致。
+      # 之前连续几版都把新二进制覆盖上传到同一个 v1.0.0，导致
+      # 已安装端的更新检测永远判定"不比你新"，等于把自动更新废掉了。
+      # 注意版本的真源是根 Cargo.toml —— src/version.rs 是 build.rs 里
+      # hbb_common::gen_version() 从 Cargo.toml 生成的产物，已被 gitignore，
+      # 全新 checkout 里根本不存在，不能拿它做校验。
+      - name: Verify version matches tag
+        if: env.UPLOAD_ARTIFACT == 'true'
+        shell: bash
+        run: |
+          set -e
+          pkg_ver=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "Cargo.toml version : $pkg_ver"
+          echo "release tag        : $VERSION"
+          if [ "$pkg_ver" != "$VERSION" ]; then
+            echo "::error::version mismatch — Cargo.toml says $pkg_ver but tag says $VERSION. Bump the version before tagging."
+            exit 1
+          fi
+          echo "version matches tag."
+
       - name: find Runner.res
         # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res
         # Runner.rc does not contain actual version, but Runner.res does
