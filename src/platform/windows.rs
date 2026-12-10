@@ -3474,6 +3474,43 @@ pub fn uninstall_cert() -> ResultType<()> {
     cert::uninstall_cert()
 }
 
+/// 把安装目录里的 RustDeskIddDriver.cer 导入 Root + TrustedPublisher。
+///
+/// 为什么必须做：IDD 驱动用的是自签名证书（CN=RustDesk SuperScreen Test），
+/// 签名链终止不到微软根证书，signtool 报 "Signing Cert does not chain to a
+/// Microsoft Root Cert"，Newdev 的 InstallUpdate 会直接拒绝安装。
+/// 先把它当根证书和受信任发布者装进本机存储，驱动签名校验才能过。
+///
+/// 只用 certutil 而不自己调 CertAddCertificateContextToStore：这台机器上
+/// certutil 一定存在，少写 200 行 crypto API，也少一处签名/编码踩坑点。
+#[cfg(windows)]
+pub fn install_driver_cert() -> ResultType<()> {
+    let exe = std::env::current_exe()?;
+    let Some(dir) = exe.parent() else {
+        bail!("no exe parent dir");
+    };
+    let cer = dir.join("RustDeskIddDriver.cer");
+    if !cer.exists() {
+        // 驱动没随包分发时不算失败：可能用的是系统里已有的正式签名驱动
+        log::info!("driver cert not found at {}, skip", cer.display());
+        return Ok(());
+    }
+    for store in ["Root", "TrustedPublisher"] {
+        let out = std::process::Command::new("certutil")
+            .args(["-addstore", "-f", store, &cer.to_string_lossy()])
+            .output()?;
+        if !out.status.success() {
+            // 失败不 bail：证书可能已存在，重复导入会报错但无实际影响
+            log::warn!(
+                "certutil -addstore {} failed: {}",
+                store,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+    }
+    Ok(())
+}
+
 mod cert {
     use hbb_common::ResultType;
 

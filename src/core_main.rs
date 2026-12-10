@@ -259,6 +259,8 @@ pub fn core_main() -> Option<Vec<String>> {
             } else if args[0] == "--install-idd" {
                 #[cfg(windows)]
                 if crate::virtual_display_manager::is_virtual_display_supported() {
+                    // 先信任自签名证书，否则 Newdev 的 InstallUpdate 一定失败
+                    hbb_common::allow_err!(crate::platform::windows::install_driver_cert());
                     hbb_common::allow_err!(
                         crate::virtual_display_manager::rustdesk_idd::install_update_driver()
                     );

@@ -612,6 +612,9 @@ pub mod rustdesk_idd {
                 self.is_driver_installed = true;
                 return Ok(());
             }
+            // 设备还没建过，说明驱动也没装过：先信任自签名证书再建设备。
+            // 少了这步 InstallUpdate 会因为签名链验不过直接失败。
+            crate::platform::windows::install_driver_cert().ok();
             if let Err(e) = virtual_display::create_device() {
                 let msg = e.to_string();
                 let already_exists = msg.contains("already created")
