@@ -31,13 +31,23 @@ import '../../common/widgets/login.dart';
 
 const double _kTabWidth = 200;
 const double _kTabHeight = 42;
-const double _kCardFixedWidth = 540;
+/// 设置卡片的最大宽度。
+///
+/// 原来写死 540 且左对齐，窗口一拉宽右边就是一大片空白，看着很业余。
+/// 改成「不超过 720、在可用宽度里居中」，窄窗口自动缩。
+const double _kCardFixedWidth = 720;
 const double _kCardLeftMargin = 15;
 const double _kContentHMargin = 15;
 const double _kContentHSubMargin = _kContentHMargin + 33;
-const double _kCheckBoxLeftMargin = 10;
-const double _kRadioLeftMargin = 10;
+// 卡片标题左内边距是 _kContentHMargin，复选框/单选如果还用 10 会比标题
+// 往里缩 5px，一列控件看着就歪。统一成同一个值。
+const double _kCheckBoxLeftMargin = _kContentHMargin;
+const double _kRadioLeftMargin = _kContentHMargin;
 const double _kListViewBottomMargin = 15;
+/// 卡片标题字号。原来是 20，比正文字大太多，层级过重；
+/// 按 UU 的观感降到 16 并加粗。
+const double _kCardTitleFontSize = 16;
+/// 左侧「设置」页面标题字号（页面级标题，保留原大小）
 const double _kTitleFontSize = 20;
 const double _kContentFontSize = 15;
 /// 设置页的强调色。跟着 UU 主题走，深色下不再是 RustDesk 的固定蓝。
@@ -2420,35 +2430,48 @@ Widget _Card(
     {required String title,
     required List<Widget> children,
     List<Widget>? title_suffix}) {
-  return Row(
-    children: [
-      Flexible(
-        child: SizedBox(
-          width: _kCardFixedWidth,
-          child: Card(
+  // 居中 + 限宽：窗口宽时卡片不贴着左边、右边留一大片空白；
+  // 窗口窄时自动收缩到可用宽度。
+  return Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: _kCardFixedWidth),
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(
+            _kCardLeftMargin, 12, _kCardLeftMargin, 0),
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(0, 2, 0, 8),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                        child: Text(
-                      translate(title),
-                      textAlign: TextAlign.start,
-                      style: const TextStyle(
-                        fontSize: _kTitleFontSize,
-                      ),
-                    )),
-                    ...?title_suffix
-                  ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                      _kContentHMargin, 12, _kContentHMargin, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                          child: Text(
+                        translate(title),
+                        textAlign: TextAlign.start,
+                        style: const TextStyle(
+                          fontSize: _kCardTitleFontSize,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      )),
+                      ...?title_suffix
+                    ],
+                  ),
+                ),
+                // 子项自己带左内边距（_Button/_OptionCheckBox 等各自定义），
+                // 这里只补右边距，避免叠加成双倍缩进
                 ...children
-                    .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
+                    .map((e) => e.marginOnly(top: 2, right: _kContentHMargin)),
               ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
+            ),
+          ),
         ),
       ),
-    ],
+    ),
   );
 }
 

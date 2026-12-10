@@ -7,6 +7,7 @@ import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_connect_card.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_input.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_peer_grid.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_sidebar.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_tip_banner.dart';
@@ -262,19 +263,30 @@ class _UuHomePageState extends State<UuHomePage>
                   padding: EdgeInsets.fromLTRB(24, 12, 24, 0),
                   child: UuPresetPasswordWarning(),
                 ),
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(24, 20, 24, 0),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: UuConnectCard(),
-                  ),
-                ),
-                _buildToolbar(context, tab),
+                // 内容区统一限宽居中：连接卡、面板标题、搜索框、设备网格
+                // 全部落在同一条 1100 宽的中心带上，左右边距一致。
                 Expanded(
-                  child: UuPeerGrid(
-                    key: ValueKey('uu-grid-${tab.index}'),
-                    tab: tab,
-                    searchText: _searchController.text,
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1100),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.fromLTRB(24, 20, 24, 0),
+                            child: UuConnectCard(),
+                          ),
+                          _buildToolbar(context, tab),
+                          Expanded(
+                            child: UuPeerGrid(
+                              key: ValueKey('uu-grid-${tab.index}'),
+                              tab: tab,
+                              searchText: _searchController.text,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -320,42 +332,26 @@ class _UuHomePageState extends State<UuHomePage>
   }
 
   Widget _searchBox(UuPalette p) {
-    return Container(
+    // 原来这里是「带边框的 Container 里再塞一个 TextField」，而 TextField
+    // 又继承了全局 inputDecorationTheme 的 filled + OutlineInputBorder，
+    // 于是出现外框 + 内框双层边框，聚焦时内框还会变蓝。
+    // UuTextField 把边框收到外层容器、内部 border 全置空，只有一层。
+    return SizedBox(
       width: 220,
-      height: 32,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        color: p.panel,
-        borderRadius: UuTheme.borderRadiusContainer,
-        border: Border.all(color: p.borderLight),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.search, size: 16, color: p.textPlaceholder),
-          const SizedBox(width: 4),
-          Expanded(
-            child: TextField(
-              controller: _searchController,
-              onChanged: (_) => setState(() {}),
-              style: TextStyle(fontSize: 13, color: p.textPrimary),
-              cursorColor: p.brand,
-              decoration: InputDecoration(
-                isDense: true,
-                filled: false,
-                border: InputBorder.none,
-                hintText: uuT('Search', '搜索设备'),
-                hintStyle:
-                    TextStyle(fontSize: 13, color: p.textPlaceholder),
-                contentPadding: EdgeInsets.zero,
+      child: UuTextField(
+        controller: _searchController,
+        height: 32,
+        fontSize: 13,
+        onChanged: (_) => setState(() {}),
+        hintText: uuT('Search', '搜索设备'),
+        prefix: Icon(Icons.search, size: 14, color: p.textPlaceholder),
+        suffix: _searchController.text.isEmpty
+            ? null
+            : InkWell(
+                onTap: () => setState(_searchController.clear),
+                borderRadius: BorderRadius.circular(9),
+                child: Icon(Icons.close, size: 13, color: p.textTertiary),
               ),
-            ).workaroundFreezeLinuxMint(),
-          ),
-          if (_searchController.text.isNotEmpty)
-            InkWell(
-              onTap: () => setState(_searchController.clear),
-              child: Icon(Icons.close, size: 14, color: p.textTertiary),
-            ),
-        ],
       ),
     );
   }

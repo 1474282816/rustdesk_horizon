@@ -4,9 +4,18 @@ import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/common/widgets/autocomplete.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_input.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:get/get.dart';
+
+/// 输入框 / 按钮统一高度。
+///
+/// 之前输入框用 `SizedBox(height: 44)` 包 TextField，但 TextField 内部的
+/// InputDecorator 只按自身内容高度（约 32）画边框，结果外框撑到了 44、
+/// 可见输入框还是 32，和右边 44 的按钮对不齐。改用 [UuTextField] 后
+/// 边框由外层容器画，高度就是这里的常量，三者对齐。
+const double _kControlHeight = 40;
 
 /// UU 风格连接卡片：输入对方 ID 发起连接。
 ///
@@ -128,8 +137,9 @@ class _UuConnectCardState extends State<UuConnectCard> {
               ],
             );
       return Container(
-        constraints: const BoxConstraints(maxWidth: 720),
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+        // 卡片跟着内容区撑满，但限一个上限，超宽屏上输入框不至于长得离谱
+        constraints: const BoxConstraints(maxWidth: 1100),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
         decoration: BoxDecoration(
           color: p.panel,
           borderRadius: UuTheme.borderRadiusContainer,
@@ -142,7 +152,7 @@ class _UuConnectCardState extends State<UuConnectCard> {
             Text(
               uuT('Control Remote Desktop', '控制远程设备'),
               style: TextStyle(
-                fontSize: UuTheme.fontTitle,
+                fontSize: 15,
                 fontWeight: FontWeight.w600,
                 color: p.textPrimary,
               ),
@@ -166,34 +176,25 @@ class _UuConnectCardState extends State<UuConnectCard> {
 
   Widget _buildIdField(BuildContext context) {
     final p = UuPalette.of(context);
-    return SizedBox(
-      height: 44,
-      child: RawAutocomplete<Peer>(
+    return RawAutocomplete<Peer>(
         optionsBuilder: (v) => _optionsFor(v.text),
         focusNode: _focusNode,
         textEditingController: _idController,
         displayStringForOption: (peer) => formatID(peer.id),
         fieldViewBuilder: (context, controller, focusNode, onSubmitted) {
-          return TextField(
+          // RawAutocomplete 会把它自己的 focusNode 传进来，这里交给 UuTextField，
+          // 否则 UuTextField 会自己建一个节点，焦点/联想会不同步。
+          return UuTextField(
             controller: controller,
             focusNode: focusNode,
-            autocorrect: false,
-            enableSuggestions: false,
-            keyboardType: TextInputType.visiblePassword,
-            maxLines: 1,
+            hintText: uuT('Enter Remote ID', '输入对方 ID'),
+            prefix: Icon(Icons.computer_outlined,
+                size: 16, color: p.textTertiary),
+            height: _kControlHeight,
             inputFormatters: [IDTextInputFormatter()],
-            style: TextStyle(fontSize: UuTheme.fontBody, color: p.textPrimary),
-            cursorColor: p.brand,
-            decoration: InputDecoration(
-              hintText: uuT('Enter Remote ID', '输入对方 ID'),
-              prefixIcon: Icon(Icons.computer_outlined,
-                  size: 18, color: p.textTertiary),
-              prefixIconConstraints: const BoxConstraints(minWidth: 38),
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            ),
+            keyboardType: TextInputType.visiblePassword,
             onSubmitted: (_) => _connect(),
-          ).workaroundFreezeLinuxMint();
+          );
         },
         onSelected: (peer) {
           if (peer.id.isEmpty) return;
@@ -203,8 +204,7 @@ class _UuConnectCardState extends State<UuConnectCard> {
         optionsViewBuilder: (context, onSelected, options) {
           return _buildOptions(context, onSelected, options);
         },
-      ),
-    );
+      );
   }
 
   /// 联想下拉：样式跟连接卡片一致（白底/深色底 + 圆角 + 阴影）
@@ -309,15 +309,18 @@ class _UuConnectCardState extends State<UuConnectCard> {
   Widget _primaryButton(BuildContext context) {
     final p = UuPalette.of(context);
     return SizedBox(
-      height: 44,
-      width: 96,
+      height: _kControlHeight,
+      width: 88,
       child: ElevatedButton(
         onPressed: _connect,
         style: ElevatedButton.styleFrom(
           backgroundColor: p.brand,
+          disabledBackgroundColor: p.brand,
           foregroundColor: Colors.white,
           elevation: 0,
           padding: EdgeInsets.zero,
+          // 系统默认的 48 最小点击区会把按钮撑高，这里收紧到实际高度
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           shape:
               RoundedRectangleBorder(borderRadius: UuTheme.borderRadiusButton),
         ),
@@ -330,8 +333,8 @@ class _UuConnectCardState extends State<UuConnectCard> {
   Widget _moreButton(BuildContext context) {
     final p = UuPalette.of(context);
     return Container(
-      height: 44,
-      width: 44,
+      height: _kControlHeight,
+      width: _kControlHeight,
       decoration: BoxDecoration(
         color: p.panel,
         borderRadius: UuTheme.borderRadiusButton,
@@ -340,7 +343,10 @@ class _UuConnectCardState extends State<UuConnectCard> {
       child: PopupMenuButton<String>(
         tooltip: translate('More'),
         padding: EdgeInsets.zero,
-        icon: Icon(Icons.more_horiz, size: 18, color: p.textSecondary),
+        // 默认的图标外边距会把 40 的容器撑高，这里用 child 自己控制
+        child: Center(
+          child: Icon(Icons.more_horiz, size: 18, color: p.textSecondary),
+        ),
         position: PopupMenuPosition.under,
         onSelected: (v) {
           if (v == 'file') {

@@ -368,17 +368,16 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       if (collapse.isFalse && _dragging.isFalse) {
         triggerAutoHide();
       }
-      final borderRadius = BorderRadius.vertical(
-        bottom: Radius.circular(5),
-      );
+      // UU 风格的收起态：一个悬浮圆钮，点开就是完整工具栏。
+      // 以前的收起态是一条长条（拖动点 + 全屏 + 最小化 + 展开四个图标），
+      // 视觉上像「第二根工具栏」，和 UU 的悬浮球观感差很多。
       return Align(
         alignment: FractionalOffset(_fractionX.value, 0),
         child: Offstage(
           offstage: _dragging.isTrue,
-          child: Material(
-            elevation: _ToolbarTheme.elevation,
-            shadowColor: MyTheme.color(context).shadow,
-            borderRadius: borderRadius,
+          // 悬浮球不贴窗口顶边，留 8px，跟 UU 的悬浮球位置一致
+          child: Padding(
+            padding: const EdgeInsets.only(top: 8),
             child: _DraggableShowHide(
               id: widget.id,
               sessionId: widget.ffi.sessionId,
@@ -387,7 +386,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
               toolbarState: widget.state,
               setFullscreen: _setFullscreen,
               setMinimize: _minimize,
-              borderRadius: borderRadius,
+              borderRadius: BorderRadius.circular(20),
             ),
           ),
         ),
@@ -432,10 +431,16 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
+    // 收起入口：以前靠收起态那根长条上的箭头展开回来，现在收起态换成
+    // 单颗悬浮球，所以「收」这个动作要挂在展开工具栏上。
+    toolbarItems
+        .add(_CollapseButton(state: widget.state, sessionId: widget.ffi.sessionId));
     final toolbarBorderRadius = UuTheme.borderRadiusContainer;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        // 展开态也离顶边留一点，和收起态的悬浮球位置衔接
+        const SizedBox(height: 6),
         // UU 浮动条：面板底 + 1px 浅边框 + 4px 圆角 + 柔和阴影
         Container(
           decoration: BoxDecoration(
@@ -459,7 +464,6 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
             ),
           ),
         ),
-        _buildDraggableCollapse(context),
       ],
     );
   }
@@ -510,6 +514,28 @@ class _PinMenu extends StatelessWidget {
             ? _ToolbarTheme.hoverBlueColor
             : _ToolbarTheme.hoverInactiveColor,
       ),
+    );
+  }
+}
+
+/// 展开工具栏最右边的「收起」按钮。
+///
+/// 收起后整个工具栏缩成一颗悬浮球（见 `_FloatingEntryButton`），
+/// 所以「收」这个动作只能放在展开态里。
+class _CollapseButton extends StatelessWidget {
+  final ToolbarState state;
+  final SessionID sessionId;
+  const _CollapseButton({Key? key, required this.state, required this.sessionId})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return _IconMenuButton(
+      icon: Icon(Icons.expand_less, size: 18, color: _ToolbarTheme.inactiveColor),
+      tooltip: 'Hide Toolbar',
+      onPressed: () => state.switchCollapse(sessionId),
+      color: _ToolbarTheme.inactiveColor,
+      hoverColor: _ToolbarTheme.hoverInactiveColor,
     );
   }
 }
@@ -2624,15 +2650,14 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     }
   }
 
-  Widget _buildDraggable(BuildContext context) {
+  Widget _buildDraggable(BuildContext context, Widget child) {
     return Draggable(
       axis: Axis.horizontal,
-      child: Icon(
-        Icons.drag_indicator,
-        size: 20,
-        color: MyTheme.color(context).drag_indicator,
+      child: child,
+      feedback: Material(
+        color: Colors.transparent,
+        child: Opacity(opacity: 0.85, child: child),
       ),
-      feedback: widget,
       onDragStarted: (() {
         final RenderObject? renderObj = context.findRenderObject();
         if (renderObj != null) {
@@ -2664,116 +2689,79 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
 
   @override
   Widget build(BuildContext context) {
-    final ButtonStyle buttonStyle = ButtonStyle(
-      minimumSize: MaterialStateProperty.all(const Size(0, 0)),
-      padding: MaterialStateProperty.all(EdgeInsets.zero),
+    // UU 收起态：一个悬浮圆钮（应用图标），单击展开工具栏，按住可左右拖。
+    const double size = 44;
+    final seed = _FloatingEntryButton(
+      size: size,
+      tooltip: translate('Show Toolbar'),
+      onTap: () => setState(() {
+        widget.toolbarState.switchCollapse(widget.sessionId);
+      }),
     );
-    final isFullscreen = stateGlobal.fullscreen;
-    const double iconSize = 20;
+    return _buildDraggable(context, seed);
+  }
+}
 
-    // hoverColor 不能做默认值：它现在是随主题变化的 getter，不是编译期常量
-    buttonWrapper(VoidCallback? onPressed, Widget child, {Color? hoverColor}) {
-      final hover = hoverColor ?? _ToolbarTheme.blueColor;
-      final bgColor = buttonStyle.backgroundColor?.resolve({});
-      return TextButton(
-        onPressed: onPressed,
-        child: child,
-        style: buttonStyle.copyWith(
-          backgroundColor: MaterialStateProperty.resolveWith((states) {
-            if (states.contains(MaterialState.hovered)) {
-              return (bgColor ?? hover).withOpacity(0.15);
-            }
-            return bgColor;
-          }),
-        ),
-      );
-    }
+/// 收起态那个悬浮圆钮。
+///
+/// 为什么要单独一个 widget：收起态原来是一根长条（拖动点 + 全屏 +
+/// 最小化 + 展开四个图标），在远程画面上像「第二根工具栏」，
+/// 和 UU 的一颗悬浮球差得远。这里换成单颗圆钮，点开才是完整菜单。
+class _FloatingEntryButton extends StatefulWidget {
+  final double size;
+  final String tooltip;
+  final VoidCallback onTap;
 
-    final child = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _buildDraggable(context),
-        Obx(() => buttonWrapper(
-              () {
-                widget.setFullscreen(!isFullscreen.value);
-              },
-              Tooltip(
-                message: translate(
-                    isFullscreen.isTrue ? 'Exit Fullscreen' : 'Fullscreen'),
-                child: Icon(
-                  isFullscreen.isTrue
-                      ? Icons.fullscreen_exit
-                      : Icons.fullscreen,
-                  size: iconSize,
-                ),
+  const _FloatingEntryButton({
+    Key? key,
+    required this.size,
+    required this.tooltip,
+    required this.onTap,
+  }) : super(key: key);
+
+  @override
+  State<_FloatingEntryButton> createState() => _FloatingEntryButtonState();
+}
+
+class _FloatingEntryButtonState extends State<_FloatingEntryButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 500),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: widget.size,
+            height: widget.size,
+            decoration: BoxDecoration(
+              color: p.panel,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: _hover ? p.brandBorder : p.borderLight,
               ),
-            )),
-        if (!isMacOS && !isWebDesktop)
-          Obx(() => Offstage(
-                offstage: isFullscreen.isFalse,
-                child: buttonWrapper(
-                  widget.setMinimize,
-                  Tooltip(
-                    message: translate('Minimize'),
-                    child: Icon(
-                      Icons.remove,
-                      size: iconSize,
-                    ),
-                  ),
-                ),
-              )),
-        buttonWrapper(
-          () => setState(() {
-            widget.toolbarState.switchCollapse(widget.sessionId);
-          }),
-          Obx((() => Tooltip(
-                message: translate(
-                    collapse.isFalse ? 'Hide Toolbar' : 'Show Toolbar'),
-                child: Icon(
-                  collapse.isFalse ? Icons.expand_less : Icons.expand_more,
-                  size: iconSize,
-                ),
-              ))),
-        ),
-        if (isWebDesktop)
-          Obx(() {
-            if (collapse.isFalse) {
-              return Offstage();
-            } else {
-              return buttonWrapper(
-                () => closeConnection(id: widget.id),
-                Tooltip(
-                  message: translate('Close'),
-                  child: Icon(
-                    Icons.close,
-                    size: iconSize,
-                    color: _ToolbarTheme.redColor,
-                  ),
-                ),
-                hoverColor: _ToolbarTheme.redColor,
-              ).paddingOnly(left: iconSize / 2);
-            }
-          })
-      ],
-    );
-    return TextButtonTheme(
-      data: TextButtonThemeData(style: buttonStyle),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context)
-              .menuBarTheme
-              .style
-              ?.backgroundColor
-              ?.resolve(MaterialState.values.toSet()),
-          border: Border.all(
-            color: _ToolbarTheme.borderColor(context),
-            width: 1,
+              boxShadow: _hover
+                  ? [
+                      BoxShadow(
+                        color: p.brand.withOpacity(0.22),
+                        blurRadius: 14,
+                        offset: const Offset(0, 3),
+                      ),
+                    ]
+                  : UuTheme.toolbarShadow,
+            ),
+            child: Center(
+              child: loadIcon(22),
+            ),
           ),
-          borderRadius: widget.borderRadius,
-        ),
-        child: SizedBox(
-          height: 20,
-          child: child,
         ),
       ),
     );
