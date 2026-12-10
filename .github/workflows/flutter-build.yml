@@ -216,6 +216,36 @@ jobs:
               Write-Host "Ingore the printer driver error."
           }
 
+      # 硬性校验：产物里必须有 IDD 驱动和一键安装脚本。
+      # 少了这些，包虽然能装，但超级屏菜单永远不出现
+      # （showSuperScreenMenu 要求 isInstalled && isRustDeskIdd），
+      # 而且没人会立刻发现。宁可构建失败也不要出一个残包。
+      - name: Verify IDD payload is packaged
+        shell: bash
+        run: |
+          set -e
+          missing=0
+          for f in \
+            "./fulldesk/install.bat" \
+            "./fulldesk/RustDeskIddDriver.cer" \
+            "./fulldesk/RustDeskIddDriver/RustDeskIddDriver.inf" \
+            "./fulldesk/RustDeskIddDriver/RustDeskIddDriver.dll" \
+            "./fulldesk/RustDeskIddDriver/rustdeskidddriver.cat" \
+            "./fulldesk/dylib_virtual_display.dll"
+          do
+            if [ -f "$f" ]; then
+              echo "OK   $f ($(stat -c%s "$f" 2>/dev/null || wc -c < "$f") bytes)"
+            else
+              echo "MISS $f"
+              missing=$((missing+1))
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::$missing required file(s) missing from ./fulldesk — super screen would be broken"
+            exit 1
+          fi
+          echo "IDD payload complete."
+
       - name: find Runner.res
         # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res
         # Runner.rc does not contain actual version, but Runner.res does
