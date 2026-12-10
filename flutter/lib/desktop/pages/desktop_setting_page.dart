@@ -2592,7 +2592,13 @@ class _UpdateSourcePickerState extends State<_UpdateSourcePicker> {
         items: _options.entries
             .map((e) => DropdownMenuItem<String>(
                   value: e.key,
-                  child: Text(e.value, style: const TextStyle(fontSize: 12)),
+                  // 镜像域名本身不翻译，但 Auto/GitHub direct 要跟界面语言走
+                  child: Text(
+                    e.key == 'ghproxy' || e.key == 'mirror'
+                        ? e.value
+                        : translate(e.value),
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 ))
             .toList(),
         onChanged: (v) async {
