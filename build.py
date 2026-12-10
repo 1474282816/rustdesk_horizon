@@ -445,10 +445,10 @@ def build_flutter_arch_manjaro(version, features):
 
 
 def copy_windows_idd_payload():
-    """把虚拟显示器驱动和一键安装脚本拷进 Flutter 产物目录。
+    """把虚拟显示器驱动拷进 Flutter 产物目录。
 
     为什么必须做：CI 走的也是这个路径。少了这一步，打出来的安装包里
-    只有 librustdesk.dll，没有 RustDeskIddDriver/ 也没有 install.bat，
+    只有 librustdesk.dll，没有 RustDeskIddDriver/，
     超级屏菜单永远出不来（showSuperScreenMenu 要求 isInstalled && isRustDeskIdd）。
     源文件放在 res/windows/，是仓库里唯一一份可信源。
     """
@@ -457,8 +457,8 @@ def copy_windows_idd_payload():
         print(f'[warn] {src} not found, skip IDD payload')
         return
     os.makedirs(flutter_build_dir_2, exist_ok=True)
-    # install.bat 和 .cer 放根目录
-    for name in ('install.bat', 'RustDeskIddDriver.cer'):
+    # 证书放根目录（install_virtual_display_driver 会从这里读）
+    for name in ('RustDeskIddDriver.cer',):
         s = os.path.join(src, name)
         if os.path.isfile(s):
             shutil.copy2(s, flutter_build_dir_2)

@@ -216,17 +216,21 @@ jobs:
               Write-Host "Ingore the printer driver error."
           }
 
-      # 硬性校验：产物里必须有 IDD 驱动和一键安装脚本。
-      # 少了这些，包虽然能装，但超级屏菜单永远不出现
-      # （showSuperScreenMenu 要求 isInstalled && isRustDeskIdd），
-      # 而且没人会立刻发现。宁可构建失败也不要出一个残包。
+      # 硬性校验：产物里必须有 IDD 驱动，且不能有 install.bat。
+      # 少了驱动，包虽然能装，但超级屏菜单永远不出现
+      # （showSuperScreenMenu 要求 isInstalled && isRustDeskIdd）；
+      # 多了 install.bat，安装目录里会留一个正常软件不该有的脚本。
+      # 宁可构建失败也不要出一个残包。
       - name: Verify IDD payload is packaged
         shell: bash
         run: |
           set -e
+          if [ -f "./fulldesk/install.bat" ]; then
+            echo "::error::install.bat should not ship in the package"
+            exit 1
+          fi
           missing=0
           for f in \
-            "./fulldesk/install.bat" \
             "./fulldesk/RustDeskIddDriver.cer" \
             "./fulldesk/RustDeskIddDriver/RustDeskIddDriver.inf" \
             "./fulldesk/RustDeskIddDriver/RustDeskIddDriver.dll" \

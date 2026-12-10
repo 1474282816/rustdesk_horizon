@@ -1569,6 +1569,9 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         import_config = get_import_config(&exe),
     );
     run_cmds(cmds, debug, "install")?;
+    // 文件、注册表、服务都就位了，再把虚拟显示器驱动装上。
+    // 原来这步靠包里的 install.bat，现在并进来，安装目录里不再出现 bat。
+    install_virtual_display_driver(std::path::Path::new(&path));
     run_after_run_cmds(silent);
     Ok(())
 }
@@ -3489,6 +3492,14 @@ pub fn install_driver_cert() -> ResultType<()> {
     let Some(dir) = exe.parent() else {
         bail!("no exe parent dir");
     };
+    install_driver_cert_in(dir)
+}
+
+/// 从指定目录导入驱动证书。
+///
+/// 单独拆出来是因为安装时 current_exe 还在临时解压目录，
+/// 而证书在目标安装目录，两者不是同一个地方。
+pub fn install_driver_cert_in(dir: &std::path::Path) -> ResultType<()> {
     let cer = dir.join("RustDeskIddDriver.cer");
     if !cer.exists() {
         // 驱动没随包分发时不算失败：可能用的是系统里已有的正式签名驱动
@@ -3509,6 +3520,28 @@ pub fn install_driver_cert() -> ResultType<()> {
         }
     }
     Ok(())
+}
+
+/// 装好文件之后，把虚拟显示器驱动注册进系统。
+///
+/// 为什么放在 Rust 里而不是外部 .bat：用户装完软件，安装目录里不该多出
+/// 一个 install.bat —— 正常软件都没有这种东西，而且它会被 robocopy
+/// 一路拷进 Program Files，长期留在那儿。
+///
+/// 失败不返回 Err：驱动装不上只影响超级屏，基础远程功能仍应可用。
+pub fn install_virtual_display_driver(dir: &std::path::Path) {
+    if !crate::virtual_display_manager::is_virtual_display_supported() {
+        log::info!("virtual display not supported on this Windows version, skip driver");
+        return;
+    }
+    if let Err(e) = install_driver_cert_in(dir) {
+        log::warn!("install driver cert failed: {}", e);
+    }
+    if let Err(e) = crate::virtual_display_manager::rustdesk_idd::install_update_driver() {
+        log::warn!("install IDD driver failed: {}", e);
+    } else {
+        log::info!("IDD driver installed");
+    }
 }
 
 mod cert {

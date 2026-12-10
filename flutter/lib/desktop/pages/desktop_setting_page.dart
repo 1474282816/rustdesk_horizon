@@ -557,6 +557,9 @@ class _GeneralState extends State<_General> {
             kOptionAllowAutoUpdate,
             isServer: true,
           ),
+        // 更新源选择：国内直连 GitHub API 经常不通，给几个镜像备选。
+        // auto 会按内置顺序逐个尝试（直连 -> gh-proxy -> ghproxy.net）。
+        if (!isWeb && !bind.isCustomClient()) _UpdateSourcePicker(),
         if (isWindows && !bind.isOutgoingOnly())
           _OptionCheckBox(
             context,
@@ -2549,6 +2552,57 @@ Widget _Radio<T>(BuildContext context,
     ).marginOnly(left: _kRadioLeftMargin),
     onTap: () => onChange2?.call(value),
   );
+}
+
+/// 更新源选择器。
+///
+/// 存在的原因：api.github.com 在国内经常连不上或被限流，
+/// 单一源会让更新检测长期失效。auto 会按顺序尝试直连和各镜像。
+class _UpdateSourcePicker extends StatefulWidget {
+  @override
+  State<_UpdateSourcePicker> createState() => _UpdateSourcePickerState();
+}
+
+class _UpdateSourcePickerState extends State<_UpdateSourcePicker> {
+  static const _options = <String, String>{
+    'auto': 'Auto (try direct, then mirrors)',
+    'github': 'GitHub direct',
+    'ghproxy': 'gh-proxy.com',
+    'mirror': 'ghproxy.net',
+  };
+
+  String _value = 'auto';
+
+  @override
+  void initState() {
+    super.initState();
+    final v = bind.mainGetLocalOption(key: kOptionUpdateSource);
+    if (_options.containsKey(v)) _value = v;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _SubLabeledWidget(
+      context,
+      'Update source',
+      DropdownButton<String>(
+        value: _value,
+        isDense: true,
+        underline: const SizedBox.shrink(),
+        items: _options.entries
+            .map((e) => DropdownMenuItem<String>(
+                  value: e.key,
+                  child: Text(e.value, style: const TextStyle(fontSize: 12)),
+                ))
+            .toList(),
+        onChanged: (v) async {
+          if (v == null) return;
+          await bind.mainSetLocalOption(key: kOptionUpdateSource, value: v);
+          setState(() => _value = v);
+        },
+      ),
+    );
+  }
 }
 
 class WaylandCard extends StatefulWidget {

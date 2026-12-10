@@ -186,9 +186,10 @@ fn main() {
         }
         i += 1;
     }
-    // 默认走完整安装：解压后调用包内 install.bat，装服务 + 注册表 + IDD 驱动 + 证书。
-    // 原来默认是"解压到 %LOCALAPPDATA% 直接跑"，那条路径没有服务和驱动，
-    // 超级屏菜单永远出不来（showSuperScreenMenu 要求 isInstalled && isRustDeskIdd）。
+    // 默认走完整安装：解压后直接调 rustdesk.exe --install，
+    // 由 Rust 侧完成复制、注册表、快捷方式、防火墙、服务、IDD 驱动、证书。
+    // 不再依赖包内 install.bat —— 那种脚本会被 robocopy 带进 Program Files，
+    // 正常软件不会在安装目录里留一个 .bat。
     // 需要纯便携跑法时加 --portable。
     let portable_mode = args.contains(&"--portable".to_owned());
     // 自动更新时，Rust 侧会拿下载好的新包以 `--update` 拉起（见
@@ -196,7 +197,7 @@ fn main() {
     // 这个包本身是自解压安装器，收到 --update 就该走整套安装流程，
     // 而不是把 --update 透传给解压出来的 rustdesk.exe。
     let is_update = args.contains(&"--update".to_owned());
-    // 只有 Windows 有 install.bat / IDD 驱动这一套，其他平台保持原行为
+    // 只有 Windows 有服务 + IDD 驱动这一套，其他平台保持原行为
     let full_install = cfg!(windows)
         && !portable_mode
         && (args.is_empty()
@@ -215,24 +216,17 @@ fn main() {
         reader,
         None,
         // 完整安装要清掉旧的解压目录，否则残留的旧 dll 会被 robocopy 带进 Program Files
-        full_install || click_setup || args.contains(&"--silent-install".to_owned()),
+        full_install || click_setup,
         &args,
         &mut ui,
     ) {
         if full_install {
-            // 解压完成后不启动 rustdesk.exe，而是跑同目录下的 install.bat。
-            // 这样 exe 和 msi 出来的系统状态完全一致：注册表 + 服务 + IDD 驱动都有，
-            // 超级屏菜单才会出现（showSuperScreenMenu 要求 isInstalled && isRustDeskIdd）。
-            let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-            let bat = dir.join("install.bat");
-            if bat.exists() {
-                // 自动更新时无人值守，必须传 /S 让脚本跳过所有 pause，
-                // 否则提权后的窗口会一直卡在那里等人按键。
-                run_installer(&bat, is_update);
-                return;
-            }
-            // 包里没带 install.bat（旧包）时退回原行为，至少能跑起来
-            eprintln!("install.bat not found in {}", dir.display());
+            // 解压完成后走 --silent-install：install_me 内部会自我提权，
+            // 复制到 Program Files、写注册表、建服务、装驱动，全程无人值守。
+            // 自动更新（--update）也走这条路，所以不需要额外的静默开关。
+            args = vec!["--silent-install".to_owned()];
+            execute(exe, args, false);
+            return;
         }
         if click_setup {
             args = vec!["--install".to_owned()];
@@ -242,33 +236,6 @@ fn main() {
         execute(exe, args, ui);
     }
 }
-
-/// 拉起包内的 install.bat。
-///
-/// 用 `cmd /C start` 而不是直接 Command::new：install.bat 自己会做 UAC 提权，
-/// 提权后的新进程必须独立于当前进程存活，否则当前进程一退出它就跟着死。
-/// 这里不加 CREATE_NO_WINDOW —— 用户需要看到进度和 UAC 提示。
-///
-/// `silent` 为真时追加 /S，脚本里所有 pause 都会被跳过（自动更新场景）。
-#[cfg(windows)]
-fn run_installer(bat: &Path, silent: bool) {
-    let dir = bat
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let bat_s = bat.to_string_lossy().to_string();
-    let cmd_line = if silent {
-        format!("\"{bat_s}\" /S")
-    } else {
-        format!("\"{bat_s}\"")
-    };
-    let _ = Command::new("cmd")
-        .args(["/C", "start", "", "/D", &dir, &cmd_line])
-        .spawn();
-}
-
-#[cfg(not(windows))]
-fn run_installer(_bat: &Path, _silent: bool) {}
 
 #[cfg(windows)]
 mod win {

@@ -954,23 +954,55 @@ pub fn check_software_update() {
 /// 会一直判定"有新版本"，然后把用户引去装官方版，等于自我替换。
 const UPDATE_REPO: &str = "1474282816/rustdesk_horizon";
 
-#[tokio::main(flavor = "current_thread")]
-pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    // 查 GitHub Releases 的 latest。匿名请求即可，公开仓库不需要 token。
-    // 注意 GitHub 对未认证请求限流 60 次/小时/IP，一天查一次完全够用。
-    let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
+/// 更新源配置项名。
+///
+/// 为什么不放进 hbb_common::config::keys：那是 git submodule，
+/// 指向 Rwanbt/hbb_common，我们没有推送权限。放本地常量效果一样。
+pub const OPTION_UPDATE_SOURCE: &str = "update-source";
+
+/// 更新源候选。按顺序尝试，第一个成功的就用。
+///
+/// 为什么要多个：api.github.com 在国内经常连不上或被限流
+/// （匿名 60 次/小时/IP），单点会让更新检测长期失效。
+///
+/// 这几个是实测可用的（2026-12 实测，见提交说明）：
+///   api.github.com      直连，1774ms
+///   gh-proxy.com        反代，1613ms
+///   ghproxy.net         反代，可用但较慢
+/// 已排除：ghfast.top（15s 超时）、hub.gitmirror.com（SSL 失败）、
+///         gh.llkk.cc / moeyy.xyz / ghproxy.cc / gh-proxy.net（均不可用）
+fn update_source_urls() -> Vec<String> {
+    let api = format!("/repos/{UPDATE_REPO}/releases/latest");
+    match LocalConfig::get_option(OPTION_UPDATE_SOURCE).as_str() {
+        // 用户指定单一源
+        "github" => vec![format!("https://api.github.com{api}")],
+        "ghproxy" => vec![format!("https://gh-proxy.com/https://api.github.com{api}")],
+        "mirror" => vec![format!("https://ghproxy.net/https://api.github.com{api}")],
+        // auto / 空 / 未知值：全部依次尝试
+        _ => vec![
+            format!("https://api.github.com{api}"),
+            format!("https://gh-proxy.com/https://api.github.com{api}"),
+            format!("https://ghproxy.net/https://api.github.com{api}"),
+        ],
+    }
+}
+
+/// 拉取一个更新源，成功返回 (tag, html_url)。
+async fn fetch_update_source(url: &str) -> hbb_common::ResultType<(String, String)> {
     let proxy_conf = Config::get_socks();
-    let tls_url = get_url_for_tls(&url, &proxy_conf);
+    let tls_url = get_url_for_tls(url, &proxy_conf);
     let tls_type = get_cached_tls_type(tls_url);
     let is_tls_not_cached = tls_type.is_none();
     let tls_type = tls_type.unwrap_or(TlsType::Rustls);
     let client = create_http_client_async(tls_type, false);
     // GitHub 要求带 User-Agent，否则直接 403
-    let req = client
-        .get(&url)
-        .header(reqwest::header::USER_AGENT, "fulldesk-update-check")
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
-    let latest_release_response = match req.send().await {
+    let build = || {
+        client
+            .get(url)
+            .header(reqwest::header::USER_AGENT, "fulldesk-update-check")
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+    };
+    let resp = match build().send().await {
         Ok(resp) => {
             upsert_tls_cache(tls_url, tls_type, false);
             resp
@@ -980,7 +1012,7 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
                 let tls_type = TlsType::NativeTls;
                 let client = create_http_client_async(tls_type, false);
                 let resp = client
-                    .get(&url)
+                    .get(url)
                     .header(reqwest::header::USER_AGENT, "fulldesk-update-check")
                     .header(reqwest::header::ACCEPT, "application/vnd.github+json")
                     .send()
@@ -992,31 +1024,53 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
             }
         }
     };
-    if !latest_release_response.status().is_success() {
-        bail!(
-            "github releases api returned {}",
-            latest_release_response.status()
-        );
+    if !resp.status().is_success() {
+        bail!("update source returned {}", resp.status());
     }
-    let bytes = latest_release_response.bytes().await?;
-    let resp: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let bytes = resp.bytes().await?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes)?;
     // GitHub 的 tag 通常是 v1.0.1，get_version_number 不认 v 前缀（会解析成 10），
     // 必须去掉，否则永远判不出新版本。
-    let tag = resp
+    let tag = json
         .get("tag_name")
         .and_then(|v| v.as_str())
         .unwrap_or_default()
-        .trim_start_matches('v');
-    let html_url = resp
+        .trim_start_matches('v')
+        .to_string();
+    let html_url = json
         .get("html_url")
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
     if tag.is_empty() || html_url.is_empty() {
-        bail!("unexpected github release payload");
+        bail!("unexpected release payload");
     }
+    Ok((tag, html_url))
+}
 
-    if get_version_number(tag) > get_version_number(crate::VERSION) {
+#[tokio::main(flavor = "current_thread")]
+pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
+    // 依次尝试各个源，第一个成功的就用。
+    let mut last_err = None;
+    let mut found = None;
+    for url in update_source_urls() {
+        match fetch_update_source(&url).await {
+            Ok((tag, html_url)) => {
+                log::info!("update source ok: {} -> {}", url, tag);
+                found = Some((tag, html_url));
+                break;
+            }
+            Err(e) => {
+                log::warn!("update source failed: {} : {}", url, e);
+                last_err = Some(e);
+            }
+        }
+    }
+    let Some((tag, html_url)) = found else {
+        return Err(last_err.unwrap_or_else(|| anyhow!("no update source configured")));
+    };
+
+    if get_version_number(&tag) > get_version_number(crate::VERSION) {
         #[cfg(feature = "flutter")]
         {
             let mut m = HashMap::new();

@@ -73,3 +73,7 @@ fulldesk-evdi-analysis.md
 cargo-check.log
 cargo-build.log
 cargo-test.log
+
+# 自解压包的构建产物，每次 generate.py 都会重写
+libs/portable/app_metadata.toml
+libs/portable/data.bin
