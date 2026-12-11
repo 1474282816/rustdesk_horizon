@@ -2379,24 +2379,24 @@ class _AboutState extends State<_About> {
                     translate('Website'),
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
-              // 作者 GitHub：主页 + 项目仓库，仓库页也是发版和更新源。
-              InkWell(
-                  onTap: () {
-                    launchUrlString('https://github.com/1474282816');
-                  },
-                  child: Text(
-                    'GitHub: github.com/1474282816',
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
-              InkWell(
-                  onTap: () {
-                    launchUrlString(
-                        'https://github.com/1474282816/rustdesk_horizon');
-                  },
-                  child: Text(
-                    '${translate('Project repository')}: github.com/1474282816/rustdesk_horizon',
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
+              // 项目仓库（也是发版和内置更新的来源）
+              // 只有真正的链接带下划线，「GitHub:」是普通文本
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('GitHub: '),
+                  InkWell(
+                    onTap: () {
+                      launchUrlString(
+                          'https://github.com/1474282816/rustdesk_horizon');
+                    },
+                    child: Text(
+                      'github.com/1474282816/rustdesk_horizon',
+                      style: linkStyle,
+                    ),
+                  ),
+                ],
+              ).marginSymmetric(vertical: 4.0),
               Container(
                 decoration: BoxDecoration(color: _accentColorOf(context)),
                 padding:
