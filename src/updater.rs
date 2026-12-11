@@ -279,12 +279,12 @@ pub fn get_download_file_from_url(url: &str) -> Option<PathBuf> {
 
 /// 给出下载地址的候选列表（GitHub 直连 + 各镜像）。
 ///
-/// 顺序和 common::update_source_urls 一致：直连优先，连不上再走反代。
+/// auto 模式下优先用更新检查测速胜出的镜像，其次直连，再兜底其它镜像。
 /// 反代只是把 github.com 前缀换成镜像域名，路径原样保留。
 pub(crate) fn download_url_candidates(url: &str) -> Vec<String> {
     use hbb_common::config::LocalConfig;
     let mut out = Vec::new();
-    // 与 common::update_source_urls 的镜像选择保持一致
+    // 与 common::update_source_candidates 的镜像选择保持一致
     let prefix = match LocalConfig::get_option(crate::common::OPTION_UPDATE_SOURCE).as_str() {
         "github" => return vec![url.to_string()],
         "ghproxy" => "https://gh-proxy.com/",
@@ -300,10 +300,24 @@ pub(crate) fn download_url_candidates(url: &str) -> Vec<String> {
         }
         return out;
     }
-    // auto：直连 + 两个实测可用的镜像
+    // auto：测速胜出的镜像排最前，然后直连，最后兜底其它镜像
+    if let Some(pref) = crate::common::preferred_update_prefix() {
+        out.push(format!("{}{}", pref, url));
+    }
     out.push(url.to_string());
-    for p in ["https://gh-proxy.com/", "https://ghproxy.net/"] {
-        out.push(format!("{}{}", p, url));
+    for p in [
+        "https://gh-proxy.com/",
+        "https://ghproxy.net/",
+        "https://ghfast.top/",
+        "https://gh.llkk.cc/",
+        "https://github.moeyy.xyz/",
+        "https://ghproxy.cc/",
+        "https://gh-proxy.net/",
+    ] {
+        let cand = format!("{}{}", p, url);
+        if !out.contains(&cand) {
+            out.push(cand);
+        }
     }
     out
 }

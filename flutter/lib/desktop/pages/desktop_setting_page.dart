@@ -2851,7 +2851,7 @@ class _UpdateSourcePicker extends StatefulWidget {
 
 class _UpdateSourcePickerState extends State<_UpdateSourcePicker> {
   static const _options = <String, String>{
-    'auto': 'Auto (try direct, then mirrors)',
+    'auto': 'Auto (test all, pick fastest)',
     'github': 'GitHub direct',
     'ghproxy': 'gh-proxy.com',
     'mirror': 'ghproxy.net',

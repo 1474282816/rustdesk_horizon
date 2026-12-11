@@ -633,6 +633,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
             "不确定可以先跳过，之后在「设置 → 网络 → ID/中继服务器」里填写。",
         ),
         ("Save", "保存"),
+        ("Auto (test all, pick fastest)", "自动（全部测速，选最快）"),
+        ("Auto (try direct, then mirrors)", "自动（全部测速，选最快）"),
         ("Enter privacy mode", "进入隐私模式"),
         ("Exit privacy mode", "退出隐私模式"),
         ("idd_not_support_under_win10_2004_tip", "不支持 Indirect display driver 。需要 Windows 10 版本 2004 及更高的版本。"),

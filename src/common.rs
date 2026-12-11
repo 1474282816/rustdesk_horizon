@@ -960,30 +960,65 @@ const UPDATE_REPO: &str = "1474282816/rustdesk_horizon";
 /// 指向 Rwanbt/hbb_common，我们没有推送权限。放本地常量效果一样。
 pub const OPTION_UPDATE_SOURCE: &str = "update-source";
 
-/// 更新源候选。按顺序尝试，第一个成功的就用。
+/// GitHub API 的反代前缀。auto 模式下全部并发测速，谁先成功用谁。
 ///
-/// 为什么要多个：api.github.com 在国内经常连不上或被限流
-/// （匿名 60 次/小时/IP），单点会让更新检测长期失效。
+/// 单点不可靠：api.github.com 国内经常连不上或被限流（匿名 60 次/小时/IP），
+/// 每个镜像在不同网络下表现也不一样，所以不做“直连优先、失败再换”，
+/// 而是同时发出请求，取最早返回成功的那个（等价于测速取最快）。
+const UPDATE_MIRROR_PREFIXES: &[&str] = &[
+    "https://gh-proxy.com/",
+    "https://ghproxy.net/",
+    "https://ghfast.top/",
+    "https://gh.llkk.cc/",
+    "https://github.moeyy.xyz/",
+    "https://ghproxy.cc/",
+    "https://gh-proxy.net/",
+];
+
+/// 最近一次测速胜出的镜像前缀（直连为 None）。
 ///
-/// 这几个是实测可用的（2026-12 实测，见提交说明）：
-///   api.github.com      直连，1774ms
-///   gh-proxy.com        反代，1613ms
-///   ghproxy.net         反代，可用但较慢
-/// 已排除：ghfast.top（15s 超时）、hub.gitmirror.com（SSL 失败）、
-///         gh.llkk.cc / moeyy.xyz / ghproxy.cc / gh-proxy.net（均不可用）
-fn update_source_urls() -> Vec<String> {
+/// 下载安装包时把它排到最前面，避免又去试一堆连不上的源。
+static PREFERRED_UPDATE_PREFIX: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn preferred_update_prefix() -> Option<String> {
+    PREFERRED_UPDATE_PREFIX
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.clone()))
+}
+
+fn set_preferred_update_prefix(prefix: Option<String>) {
+    let m = PREFERRED_UPDATE_PREFIX.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut g) = m.lock() {
+        *g = prefix;
+    }
+}
+
+/// 从一个更新源 URL 里取出镜像前缀；直连返回 None。
+fn update_prefix_of(url: &str) -> Option<String> {
+    let (prefix, _) = url.split_once("https://api.github.com")?;
+    if prefix.is_empty() {
+        None
+    } else {
+        Some(prefix.to_string())
+    }
+}
+
+fn update_source_candidates() -> Vec<String> {
     let api = format!("/repos/{UPDATE_REPO}/releases/latest");
     match LocalConfig::get_option(OPTION_UPDATE_SOURCE).as_str() {
         // 用户指定单一源
         "github" => vec![format!("https://api.github.com{api}")],
         "ghproxy" => vec![format!("https://gh-proxy.com/https://api.github.com{api}")],
         "mirror" => vec![format!("https://ghproxy.net/https://api.github.com{api}")],
-        // auto / 空 / 未知值：全部依次尝试
-        _ => vec![
-            format!("https://api.github.com{api}"),
-            format!("https://gh-proxy.com/https://api.github.com{api}"),
-            format!("https://ghproxy.net/https://api.github.com{api}"),
-        ],
+        // auto / 空 / 未知值：并发测速，取最快的成功响应
+        _ => {
+            let mut urls = vec![format!("https://api.github.com{api}")];
+            for prefix in UPDATE_MIRROR_PREFIXES {
+                urls.push(format!("{prefix}https://api.github.com{api}"));
+            }
+            urls
+        }
     }
 }
 
@@ -1048,6 +1083,54 @@ async fn fetch_update_source(url: &str) -> hbb_common::ResultType<(String, Strin
     Ok((tag, html_url))
 }
 
+/// 并发请求所有候选更新源，返回最早成功的那一个（等价于测速取最快）。
+///
+/// 不再“直连优先、失败再换”：每条请求同时发出，谁先返回成功就用谁；
+/// 失败的源只记日志，不阻塞其它源。整体最多等 8 秒。
+async fn fetch_fastest_update_source(
+    urls: Vec<String>,
+) -> hbb_common::ResultType<(String, String, String)> {
+    if urls.len() == 1 {
+        let url = urls.into_iter().next().unwrap_or_default();
+        let (tag, html_url) = fetch_update_source(&url).await?;
+        return Ok((tag, html_url, url));
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(
+        String,
+        hbb_common::ResultType<(String, String)>,
+    )>(urls.len());
+    for url in urls {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let res = fetch_update_source(&url).await;
+            let _ = tx.send((url, res)).await;
+        });
+    }
+    drop(tx);
+    let deadline = tokio::time::sleep(std::time::Duration::from_secs(8));
+    tokio::pin!(deadline);
+    let mut last_err: Option<hbb_common::anyhow::Error> = None;
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            item = rx.recv() => {
+                match item {
+                    Some((url, Ok((tag, html_url)))) => {
+                        log::info!("fastest update source: {}", url);
+                        return Ok((tag, html_url, url));
+                    }
+                    Some((url, Err(e))) => {
+                        log::warn!("update source failed: {} : {}", url, e);
+                        last_err = Some(e);
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("no update source reachable")))
+}
+
 /// 检查更新。
 ///
 /// `manual = true` 表示用户手动点的按钮，无论结果如何都要回传事件
@@ -1055,29 +1138,19 @@ async fn fetch_update_source(url: &str) -> hbb_common::ResultType<(String, Strin
 /// 只在发现新版本时回传，避免开机弹一堆提示。
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update_ext(manual: bool) -> hbb_common::ResultType<()> {
-    // 依次尝试各个源，第一个成功的就用。
-    let mut last_err = None;
-    let mut found = None;
-    for url in update_source_urls() {
-        match fetch_update_source(&url).await {
-            Ok((tag, html_url)) => {
-                log::info!("update source ok: {} -> {}", url, tag);
-                found = Some((tag, html_url));
-                break;
-            }
+    // auto 模式下所有候选源并发测速，取最快返回成功的那个
+    let (tag, html_url, source_url) =
+        match fetch_fastest_update_source(update_source_candidates()).await {
+            Ok(v) => v,
             Err(e) => {
-                log::warn!("update source failed: {} : {}", url, e);
-                last_err = Some(e);
+                if manual {
+                    push_update_event("error", "", &e.to_string(), "");
+                }
+                return Err(e);
             }
-        }
-    }
-    let Some((tag, html_url)) = found else {
-        let e = last_err.unwrap_or_else(|| anyhow!("no update source configured"));
-        if manual {
-            push_update_event("error", "", &e.to_string(), "");
-        }
-        return Err(e);
-    };
+        };
+    set_preferred_update_prefix(update_prefix_of(&source_url));
+    log::info!("update source chosen: {} -> {}", source_url, tag);
 
     if get_version_number(&tag) > get_version_number(crate::VERSION) {
         push_update_event("update", &html_url, "", &tag);
