@@ -1718,6 +1718,30 @@ impl Connection {
                 self.try_sub_monitor_services();
             }
         }
+        // 被连接时自动开启隐私屏（本地选项，默认关）。
+        //
+        // 只对「远程桌面」会话生效：文件传输 / 端口转发 / 摄像头 / 终端
+        // 这几类会话没有屏幕可藏，自动开隐私屏反而会把本机用户挡在外面。
+        // 已经在隐私屏里（另一个连接占着）时也不再抢，避免把别人踢掉。
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if privacy_mode::is_privacy_mode_supported()
+            // 只有显式写 'Y' 才算开启：option2bool 对空字符串返回 true，
+            // 用它会把「没配置过」当成开启，等于默认给所有人开隐私屏。
+            && Config::get_option("privacy-mode-auto-on-connect") == "Y"
+            && !privacy_mode::is_in_privacy_mode()
+            && self.file_transfer.is_none()
+            && self.port_forward_socket.is_none()
+            && !self.view_camera
+            && !self.terminal
+        {
+            let impl_key = crate::ui_interface::get_option("privacy-mode-impl-key");
+            let conn_id = self.inner.id();
+            tokio::spawn(async move {
+                if let Some(Err(e)) = privacy_mode::turn_on_privacy(&impl_key, conn_id).await {
+                    log::warn!("auto privacy mode on connect failed: {}", e);
+                }
+            });
+        }
     }
 
     fn try_sub_camera_displays(&mut self) {

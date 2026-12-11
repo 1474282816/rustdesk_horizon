@@ -587,8 +587,35 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("True color (4:4:4)", "真彩模式（4:4:4）"),
         ("Enable blocking user input", "允许阻止用户输入"),
         ("id_input_tip", "可以输入 ID、直连 IP，或域名和端口号（<域名>:<端口号>）。\n要访问另一台服务器上的设备，请附加服务器地址（<ID>@<服务器地址>?key=<密钥>）。比如，\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=。\n要访问公共服务器上的设备，请输入 \"<ID>@public\"，无需密钥。\n\n如果您想要在首次连接时，强制走中继连接，请在 ID 的后面添加 \"/r\"，例如，\"9123456234/r\"。"),
-        ("privacy_mode_impl_mag_tip", "模式 1"),
-        ("privacy_mode_impl_virtual_display_tip", "模式 2"),
+        ("privacy_mode_impl_mag_tip", "隐私屏窗口（本机黑屏）"),
+        ("privacy_mode_impl_virtual_display_tip", "虚拟显示器（关闭实体屏）"),
+        ("privacy-mode-card-title", "隐私屏"),
+        (
+            "privacy-mode-card-desc",
+            "远程连接时遮挡本机屏幕，旁边的人看不到你在操作什么。",
+        ),
+        (
+            "privacy-mode-desc-overlay",
+            "在本机铺一层置顶遮挡窗口，实体显示器不变，兼容性最好。",
+        ),
+        (
+            "privacy-mode-desc-virtual",
+            "关闭实体屏，把桌面搬到一块虚拟显示器上再推给控制端；本机看到黑屏，画质更稳但开启需要几秒。",
+        ),
+        ("privacy-mode-auto-on-connect", "被连接时自动开启"),
+        (
+            "privacy-mode-auto-on-connect-tip",
+            "有人连上这台设备就自动进入隐私屏，断开后自动恢复。",
+        ),
+        (
+            "trusted-devices-manage-tip",
+            "通过两步验证登录过的设备会自动加入，90 天后过期。",
+        ),
+        (
+            "trusted-devices-empty",
+            "还没有可信设备。开启后，通过两步验证登录的设备会自动出现在这里。",
+        ),
+        ("Clear all", "全部清除"),
         ("Enter privacy mode", "进入隐私模式"),
         ("Exit privacy mode", "退出隐私模式"),
         ("idd_not_support_under_win10_2004_tip", "不支持 Indirect display driver 。需要 Windows 10 版本 2004 及更高的版本。"),

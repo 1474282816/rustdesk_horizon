@@ -197,8 +197,41 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("display_is_plugged_out_msg", "The display is plugged out, switch to the first display."),
         ("selinux_tip", "SELinux is enabled on your device, which may prevent RustDesk from running properly as controlled side."),
         ("id_input_tip", "You can input an ID, a direct IP, or a domain with a port (<domain>:<port>).\nIf you want to access a device on another server, please append the server address (<id>@<server_address>?key=<key_value>), for example,\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nIf you want to access a device on a public server, please input \"<id>@public\", the key is not needed for public server.\n\nIf you want to force the use of a relay connection on the first connection, add \"/r\" at the end of the ID, for example, \"9123456234/r\"."),
-        ("privacy_mode_impl_mag_tip", "Mode 1"),
-        ("privacy_mode_impl_virtual_display_tip", "Mode 2"),
+        (
+            "privacy_mode_impl_mag_tip",
+            "Privacy overlay (host screen goes black)",
+        ),
+        (
+            "privacy_mode_impl_virtual_display_tip",
+            "Virtual display (physical screens off)",
+        ),
+        ("privacy-mode-card-title", "Privacy screen"),
+        (
+            "privacy-mode-card-desc",
+            "Hide this screen from people around you while a remote session is active.",
+        ),
+        (
+            "privacy-mode-desc-overlay",
+            "Cover the local screen with a topmost overlay. Works on every display setup and starts instantly.",
+        ),
+        (
+            "privacy-mode-desc-virtual",
+            "Turn the physical screens off and stream a virtual display instead. Cleanest result, but takes a few seconds to start.",
+        ),
+        ("privacy-mode-auto-on-connect", "Turn on for every incoming session"),
+        (
+            "privacy-mode-auto-on-connect-tip",
+            "Enter privacy screen automatically when someone connects, and restore when they disconnect.",
+        ),
+        (
+            "trusted-devices-manage-tip",
+            "Devices that passed two-factor authentication join automatically and expire after 90 days.",
+        ),
+        (
+            "trusted-devices-empty",
+            "No trusted devices yet. Once enabled, devices that pass two-factor authentication appear here.",
+        ),
+        ("Clear all", "Clear all"),
         ("idd_not_support_under_win10_2004_tip", "Indirect display driver is not supported. Windows 10, version 2004 or newer is required."),
         ("input_source_1_tip", "Input source 1"),
         ("input_source_2_tip", "Input source 2"),

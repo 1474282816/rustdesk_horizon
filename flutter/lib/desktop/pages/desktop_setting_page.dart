@@ -14,6 +14,7 @@ import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_controls.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
@@ -44,9 +45,6 @@ const double _kContentHSubMargin = _kContentHMargin + 33;
 const double _kCheckBoxLeftMargin = _kContentHMargin;
 const double _kRadioLeftMargin = _kContentHMargin;
 const double _kListViewBottomMargin = 15;
-/// 卡片标题字号。原来是 20，比正文字大太多，层级过重；
-/// 按 UU 的观感降到 16 并加粗。
-const double _kCardTitleFontSize = 16;
 /// 左侧「设置」页面标题字号（页面级标题，保留原大小）
 const double _kTitleFontSize = 20;
 const double _kContentFontSize = 15;
@@ -872,6 +870,8 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               child: Column(children: [
                 permissions(context),
                 password(context),
+                if (!isWeb) const _PrivacyModeCard(),
+                trustedDevicesCard(context),
                 _Card(title: '2FA', children: [tfa()]),
                 if (!isChangeIdDisabled())
                   _Card(title: 'ID', children: [changeId()]),
@@ -969,36 +969,44 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
         },
       ).marginOnly(left: _kCheckBoxLeftMargin + 30);
 
-      final trust = Row(
-        children: [
-          Flexible(
-            child: Tooltip(
-              waitDuration: Duration(milliseconds: 300),
-              message: translate("enable-trusted-devices-tip"),
-              child: _OptionCheckBox(context, "Enable trusted devices",
-                  kOptionEnableTrustedDevices,
-                  enabled: !locked, update: (v) {
-                setState(() {});
-              }),
-            ),
-          ),
-          if (mainGetBoolOptionSync(kOptionEnableTrustedDevices))
-            ElevatedButton(
-                onPressed: locked
-                    ? null
-                    : () {
-                        manageTrustedDeviceDialog();
-                      },
-                child: Text(translate('Manage trusted devices')))
-        ],
-      ).marginOnly(left: 30);
-
       return Column(
-        children: [tfa, bot, trust],
+        children: [tfa, bot],
       );
     }
 
     return tmpWrapper();
+  }
+
+  /// 可信设备卡片：开关 + 管理入口。
+  ///
+  /// 原来这一项埋在 2FA 卡片里，只有一个复选框和一个小按钮，
+  /// 用户根本不知道它是干什么的。拆成独立卡片后可以写清楚规则：
+  /// 2FA 登录成功的设备自动加入，90 天后过期。
+  Widget trustedDevicesCard(BuildContext context) {
+    final enabled = mainGetBoolOptionSync(kOptionEnableTrustedDevices);
+    return _Card(title: 'Trusted devices', children: [
+      UuSwitchRow(
+        title: translate('Enable trusted devices'),
+        subtitle: translate('enable-trusted-devices-tip'),
+        icon: Icons.verified_user_outlined,
+        value: enabled,
+        onChanged: locked
+            ? null
+            : (v) async {
+                await mainSetBoolOption(kOptionEnableTrustedDevices, v);
+                setState(() {});
+              },
+      ),
+      const UuRowDivider(),
+      UuSettingRow(
+        title: translate('Manage trusted devices'),
+        subtitle: translate('trusted-devices-manage-tip'),
+        icon: Icons.devices_other,
+        trailing: Icon(Icons.chevron_right,
+            size: 18, color: UuPalette.of(context).textTertiary),
+        onTap: locked ? null : () => manageTrustedDeviceDialog(),
+      ),
+    ]);
   }
 
   Widget changeId() {
@@ -1774,7 +1782,6 @@ class _DisplayState extends State<_Display> {
       imageQuality(context),
       codec(context),
       if (isDesktop) trackpadSpeed(context),
-      if (!isWeb) privacyModeImpl(context),
       other(context),
     ]).marginOnly(bottom: _kListViewBottomMargin);
   }
@@ -1960,42 +1967,6 @@ class _DisplayState extends State<_Display> {
           onChanged: isOptFixed ? null : onChanged),
       ...hwRadios,
     ]);
-  }
-
-  Widget privacyModeImpl(BuildContext context) {
-    final supportedPrivacyModeImpls = bind.mainSupportedPrivacyModeImpls();
-    late final List<dynamic> privacyModeImpls;
-    try {
-      privacyModeImpls = jsonDecode(supportedPrivacyModeImpls);
-    } catch (e) {
-      debugPrint('failed to parse supported privacy mode impls, err=$e');
-      return Offstage();
-    }
-    if (privacyModeImpls.length < 2) {
-      return Offstage();
-    }
-
-    final key = 'privacy-mode-impl-key';
-    onChanged(String value) async {
-      await bind.mainSetOption(key: key, value: value);
-      setState(() {});
-    }
-
-    String groupValue = bind.mainGetOptionSync(key: key);
-    if (groupValue.isEmpty) {
-      groupValue = bind.mainDefaultPrivacyModeImpl();
-    }
-    return _Card(
-      title: 'Privacy mode',
-      children: privacyModeImpls.map((impl) {
-        final d = impl as List<dynamic>;
-        return _Radio(context,
-            value: d[0] as String,
-            groupValue: groupValue,
-            label: d[1] as String,
-            onChanged: onChanged);
-      }).toList(),
-    );
   }
 
   Widget otherRow(String label, String key) {
@@ -2425,6 +2396,129 @@ class _AboutState extends State<_About> {
 
 //#region components
 
+/// 隐私屏设置卡。
+///
+/// 原来只有一排「模式 1 / 模式 2」单选框，用户根本不知道该选哪个。
+/// 这里按 CrossDesk 的分组卡片重做：分段选择器 + 当前模式说明 +
+/// 「被连接时自动开启」开关，选项名称也在 Rust 语言包里改成了人话。
+class _PrivacyModeCard extends StatefulWidget {
+  const _PrivacyModeCard({Key? key}) : super(key: key);
+
+  @override
+  State<_PrivacyModeCard> createState() => _PrivacyModeCardState();
+}
+
+class _PrivacyModeCardState extends State<_PrivacyModeCard> {
+  @override
+  Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
+    List<dynamic> impls;
+    try {
+      impls = jsonDecode(bind.mainSupportedPrivacyModeImpls());
+    } catch (e) {
+      debugPrint('failed to parse supported privacy mode impls, err=$e');
+      return Offstage();
+    }
+    if (impls.isEmpty) {
+      return Offstage();
+    }
+
+    const key = 'privacy-mode-impl-key';
+    const autoKey = 'privacy-mode-auto-on-connect';
+    var groupValue = bind.mainGetOptionSync(key: key);
+    if (groupValue.isEmpty) {
+      groupValue = bind.mainDefaultPrivacyModeImpl();
+    }
+    // 只认显式 'Y'：option2bool 把空值当成 true，用默认值判断会变成
+    // 「装完就自动开隐私屏」，这里必须按存储值判断。
+    final autoOn = bind.mainGetLocalOption(key: autoKey) == 'Y';
+
+    final desc = groupValue.contains('virtual_display')
+        ? translate('privacy-mode-desc-virtual')
+        : translate('privacy-mode-desc-overlay');
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: _kCardFixedWidth),
+        child: UuCard(
+          margin: const EdgeInsets.fromLTRB(
+              _kCardLeftMargin, 10, _kCardLeftMargin, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+          UuSectionHeader(
+            title: translate('privacy-mode-card-title'),
+            subtitle: translate('privacy-mode-card-desc'),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                UuTheme.spaceLg, 4, UuTheme.spaceLg, 6),
+            child: impls.length > 1
+                ? UuSegmented<String>(
+                    groupValue: groupValue,
+                    segments: impls
+                        .map((e) => UuSegment<String>(
+                              e[0] as String,
+                              translate(e[1] as String),
+                            ))
+                        .toList(),
+                    onChanged: (v) async {
+                      await bind.mainSetOption(key: key, value: v);
+                      setState(() {});
+                    },
+                  )
+                // 便携版没有虚拟显示器实现时只剩一种模式，
+                // 用一行说明代替分段控件，避免单个选项的空轨道。
+                : Container(
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: UuTheme.spaceMd),
+                    alignment: Alignment.centerLeft,
+                    decoration: BoxDecoration(
+                      color: p.sidebarBg,
+                      borderRadius: UuTheme.borderRadiusPill,
+                      border: Border.all(color: p.borderLight),
+                    ),
+                    child: Text(
+                      translate(impls.first[1] as String),
+                      style: TextStyle(
+                        fontSize: UuTheme.fontBody - 1,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                UuTheme.spaceLg, 0, UuTheme.spaceLg, 10),
+            child: Text(
+              desc,
+              style: TextStyle(
+                fontSize: UuTheme.fontCaption,
+                color: p.textTertiary,
+                height: 1.45,
+              ),
+            ),
+          ),
+          const UuRowDivider(indent: UuTheme.spaceLg),
+              UuSwitchRow(
+                title: translate('privacy-mode-auto-on-connect'),
+                subtitle: translate('privacy-mode-auto-on-connect-tip'),
+                icon: Icons.visibility_off_outlined,
+                value: autoOn,
+                onChanged: (v) async {
+                  await mainSetLocalBoolOption(autoKey, v);
+                  setState(() {});
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 // ignore: non_constant_identifier_names
 Widget _Card(
     {required String title,
@@ -2435,40 +2529,29 @@ Widget _Card(
   return Center(
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: _kCardFixedWidth),
-      child: Container(
+      // CrossDesk 的卡片语言：大圆角、1px 发丝边、无投影，
+      // 靠留白和字号层级区分内容，不再用 Material 默认的浮起卡片。
+      child: UuCard(
         margin: const EdgeInsets.fromLTRB(
-            _kCardLeftMargin, 12, _kCardLeftMargin, 0),
-        child: Card(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(0, 2, 0, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                      _kContentHMargin, 12, _kContentHMargin, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                          child: Text(
-                        translate(title),
-                        textAlign: TextAlign.start,
-                        style: const TextStyle(
-                          fontSize: _kCardTitleFontSize,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      )),
-                      ...?title_suffix
-                    ],
-                  ),
-                ),
-                // 子项自己带左内边距（_Button/_OptionCheckBox 等各自定义），
-                // 这里只补右边距，避免叠加成双倍缩进
-                ...children
-                    .map((e) => e.marginOnly(top: 2, right: _kContentHMargin)),
-              ],
+            _kCardLeftMargin, 10, _kCardLeftMargin, 0),
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            UuSectionHeader(
+              title: translate(title),
+              trailing: (title_suffix == null || title_suffix.isEmpty)
+                  ? null
+                  : Row(mainAxisSize: MainAxisSize.min, children: title_suffix),
             ),
-          ),
+            // 子项自己带左内边距（_Button/_OptionCheckBox 等各自定义），
+            // 这里只补右边距，避免叠加成双倍缩进
+            ...children.map((e) => e.marginOnly(
+                  top: 2,
+                  right: _kContentHMargin,
+                )),
+            const SizedBox(height: 6),
+          ],
         ),
       ),
     ),
