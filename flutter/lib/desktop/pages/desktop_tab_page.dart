@@ -33,6 +33,9 @@ class DesktopTabPage extends StatefulWidget {
       bool? showLeftNav}) {
     try {
       DesktopTabController tabController = Get.find<DesktopTabController>();
+      // 先让侧栏拿到「当前分页」，再挂页面，避免设置页刚打开时
+      // 左侧一项都没高亮。
+      DesktopSettingPage.primeSelectedTab(initialPage);
       tabController.add(TabInfo(
           key: kTabLabelSettingPage,
           label: kTabLabelSettingPage,

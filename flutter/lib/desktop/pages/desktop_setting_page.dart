@@ -113,6 +113,21 @@ class DesktopSettingPage extends StatefulWidget {
     return null;
   }
 
+  /// 在创建设置页之前先注册/更新「当前分页」。
+  ///
+  /// UU 布局的侧栏在第一帧就要读这个 Rx 来决定哪一项高亮。原来的注册
+  /// 发生在 State 构造里，比侧栏的首次 build 晚，于是打开设置页时
+  /// 右侧已经是「常规」，左侧却一项都没选中。
+  static void primeSelectedTab(SettingsTabKey page) {
+    final idx = tabKeys.indexOf(page);
+    final target = tabKeys[idx == -1 ? 0 : idx];
+    if (Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+      Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag).value = target;
+    } else {
+      Get.put<Rx<SettingsTabKey>>(target.obs, tag: _kSettingPageTabKeyTag);
+    }
+  }
+
   @override
   State<DesktopSettingPage> createState() =>
       _DesktopSettingPageState(initialTabkey);
@@ -160,8 +175,15 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     if (initialIndex == -1) {
       initialIndex = 0;
     }
-    selectedTab = DesktopSettingPage.tabKeys[initialIndex].obs;
-    Get.put<Rx<SettingsTabKey>>(selectedTab, tag: _kSettingPageTabKeyTag);
+    if (Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+      // onAddSetting 已经注册过（侧栏首帧要用），这里复用同一个 Rx，
+      // 否则会换成一个新的实例，侧栏还在监听旧的。
+      selectedTab = Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
+      selectedTab.value = DesktopSettingPage.tabKeys[initialIndex];
+    } else {
+      selectedTab = DesktopSettingPage.tabKeys[initialIndex].obs;
+      Get.put<Rx<SettingsTabKey>>(selectedTab, tag: _kSettingPageTabKeyTag);
+    }
     controller = PageController(initialPage: initialIndex);
     Get.put<PageController>(controller, tag: _kSettingPageControllerTag);
     controller.addListener(() {
@@ -199,7 +221,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   void dispose() {
     super.dispose();
     Get.delete<PageController>(tag: _kSettingPageControllerTag);
-    Get.delete<RxInt>(tag: _kSettingPageTabKeyTag);
+    Get.delete<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
     WidgetsBinding.instance.removeObserver(this);
     _videoConnTimer?.cancel();
   }
