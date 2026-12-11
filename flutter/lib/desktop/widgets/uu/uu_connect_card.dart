@@ -123,9 +123,9 @@ class _UuConnectCardState extends State<UuConnectCard> {
     _pastedForId = id;
     _idController.id = id;
     setState(() {});
-    showToast(_pastedPassword == null
-        ? uuT('ID pasted', '已粘贴 ID')
-        : uuT('ID and password pasted', '已粘贴 ID 和密码'));
+    // 粘贴即连接：ID（和密码）已经就位，直接发起会话，
+    // 不用再让用户多点一次「连接」。
+    _connect();
   }
 
   /// 和旧连接页同样的匹配规则：ID / 用户名 / 主机名 / 别名
