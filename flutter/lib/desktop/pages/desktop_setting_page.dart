@@ -591,7 +591,6 @@ class _GeneralState extends State<_General> {
         // 更新源选择：国内直连 GitHub API 经常不通，给几个镜像备选。
         // auto 会按内置顺序逐个尝试（直连 -> gh-proxy -> ghproxy.net）。
         if (!isWeb && !bind.isCustomClient()) _UpdateSourcePicker(),
-        if (!isWeb && !bind.isCustomClient()) _CheckUpdateButton(),
         if (isWindows && !bind.isOutgoingOnly())
           _OptionCheckBox(
             context,
@@ -2363,6 +2362,13 @@ class _AboutState extends State<_About> {
                 SelectionArea(
                     child: Text('${translate('Fingerprint')}: $fingerprint')
                         .marginSymmetric(vertical: 4.0)),
+              // 「检查更新」跟版本信息放一起：这里是用户找版本号的地方，
+              // 不再散落在常规页的渲染/编码选项里。
+              if (!isWeb && !bind.isCustomClient())
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: _CheckUpdateButton(),
+                ),
               InkWell(
                   onTap: () {
                     launchUrlString('https://rustdesk.com/privacy.html');
