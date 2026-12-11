@@ -3115,13 +3115,17 @@ Widget _lock(
 ) {
   return Offstage(
       offstage: !locked,
-      child: Row(
-        children: [
-          Flexible(
-            child: SizedBox(
-              width: _kCardFixedWidth,
-              child: Card(
-                child: ElevatedButton(
+      // 和下面的设置卡片保持同一条中心线：限宽 720、左右各 15 的边距，
+      // 之前是左对齐的 720 宽卡片，看着比下面的卡片宽一截还不居中。
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _kCardFixedWidth),
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(
+                _kCardLeftMargin, 10, _kCardLeftMargin, 0),
+            child: Card(
+              margin: EdgeInsets.zero,
+              child: ElevatedButton(
                   child: SizedBox(
                       height: 25,
                       child: Row(
@@ -3144,11 +3148,10 @@ Widget _lock(
                       checkUnlockPinDialog(unlockPin, onUnlock);
                     }
                   },
-                ).marginSymmetric(horizontal: 2, vertical: 4),
-              ).marginOnly(left: _kCardLeftMargin),
-            ).marginOnly(top: 10),
+                ),
+            ),
           ),
-        ],
+        ),
       ));
 }
 
