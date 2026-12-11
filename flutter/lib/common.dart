@@ -1027,33 +1027,85 @@ void showToast(String text,
     Alignment alignment = const Alignment(0.0, 0.8)}) {
   final overlayState = globalKey.currentState?.overlay;
   if (overlayState == null) return;
-  final entry = OverlayEntry(builder: (context) {
-    return IgnorePointer(
-        child: Align(
-            alignment: alignment,
-            child: Container(
-              decoration: BoxDecoration(
-                color: MyTheme.color(context).toastBg,
-                borderRadius: const BorderRadius.all(
-                  Radius.circular(20),
-                ),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 5),
-              child: Text(
-                text,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                    decoration: TextDecoration.none,
-                    fontWeight: FontWeight.w300,
-                    fontSize: 18,
-                    color: MyTheme.color(context).toastText),
-              ),
-            )));
-  });
+  final entry = OverlayEntry(
+      builder: (context) => _ToastWidget(text: text, alignment: alignment));
   overlayState.insert(entry);
   Future.delayed(timeout, () {
-    entry.remove();
+    if (entry.mounted) entry.remove();
   });
+}
+
+/// 轻量提示条。
+///
+/// 原来是 18px 细体、20px 大圆角的一条“药丸”，在深色界面里又宽又糊。
+/// 现在改成 13px 正文字号的小卡片：10px 圆角、发丝边、投影，
+/// 出现时 180ms 淡入 + 轻微上移，长文本限制在 460 宽内换行。
+class _ToastWidget extends StatefulWidget {
+  final String text;
+  final Alignment alignment;
+  const _ToastWidget({required this.text, required this.alignment});
+
+  @override
+  State<_ToastWidget> createState() => _ToastWidgetState();
+}
+
+class _ToastWidgetState extends State<_ToastWidget> {
+  bool _shown = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _shown = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
+    return IgnorePointer(
+      child: Align(
+        alignment: widget.alignment,
+        child: AnimatedOpacity(
+          opacity: _shown ? 1 : 0,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          child: AnimatedSlide(
+            offset: _shown ? Offset.zero : const Offset(0, 0.06),
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 460),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: p.panel,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: p.borderLight),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.22),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Text(
+                widget.text,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  decoration: TextDecoration.none,
+                  fontSize: 13,
+                  height: 1.45,
+                  color: p.textPrimary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 // TODO

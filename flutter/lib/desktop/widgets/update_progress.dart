@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -75,6 +76,10 @@ class UpdateProgressState extends State<UpdateProgress> {
   int? _totalSize;
   int _downloadedSize = 0;
   int _getDataFailedCount = 0;
+  /// 平滑后的下载速度（字节/秒）。每 300ms 采样一次，指数平滑避免数字乱跳。
+  double _speed = 0;
+  int _lastSampleBytes = 0;
+  DateTime _lastSampleTime = DateTime.now();
   final String _eventKeyDownloadNewVersion = 'download-new-version';
   final String _eventKeyExtractUpdateDmg = 'extract-update-dmg';
 
@@ -204,6 +209,18 @@ class UpdateProgressState extends State<UpdateProgress> {
     if (err != '') {
       _onError(err);
     } else {
+      // 采样下载速度：300ms 轮询一次，增量 / 时间差，再和上一次做平滑
+      final now = DateTime.now();
+      final dtMs = now.difference(_lastSampleTime).inMilliseconds;
+      if (dtMs >= 200) {
+        final delta = _downloadedSize - _lastSampleBytes;
+        if (delta >= 0) {
+          final instant = delta * 1000.0 / dtMs;
+          _speed = _speed <= 0 ? instant : _speed * 0.7 + instant * 0.3;
+        }
+        _lastSampleBytes = _downloadedSize;
+        _lastSampleTime = now;
+      }
       if (_totalSize != null && _downloadedSize >= _totalSize!) {
         cancelQueryTimer();
         bind.mainSetCommon(
@@ -253,15 +270,88 @@ class UpdateProgressState extends State<UpdateProgress> {
 
   @override
   Widget build(BuildContext context) {
-    getValue() => _totalSize == null
-        ? 0.0
-        : (_totalSize == 0 ? 1.0 : _downloadedSize / _totalSize!);
-    return LinearProgressIndicator(
-      value: _isExtracting.isTrue ? null : getValue(),
-      minHeight: 20,
-      borderRadius: BorderRadius.circular(5),
-      backgroundColor: Colors.grey[300],
-      valueColor: const AlwaysStoppedAnimation<Color>(Colors.blue),
+    final p = UuPalette.of(context);
+    final extracting = _isExtracting.isTrue;
+    final total = _totalSize ?? 0;
+    final progress = total > 0
+        ? (_downloadedSize / total).clamp(0.0, 1.0).toDouble()
+        : null;
+    final remainSeconds = (total > _downloadedSize && _speed > 1024)
+        ? (total - _downloadedSize) / _speed
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              extracting
+                  ? translate('Preparing for installation ...')
+                  : (progress == null
+                      ? '--'
+                      : '${(progress * 100).toStringAsFixed(1)}%'),
+              style: TextStyle(
+                fontSize: extracting ? 15 : 22,
+                fontWeight: FontWeight.w600,
+                color: p.textPrimary,
+                height: 1.1,
+              ),
+            ),
+            const Spacer(),
+            if (!extracting && _speed > 0)
+              Text(
+                '${_formatSize(_speed)}/s',
+                style: TextStyle(fontSize: 12, color: p.textTertiary),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: extracting ? null : (progress ?? 0.0),
+            minHeight: 8,
+            backgroundColor: p.borderLight,
+            valueColor: AlwaysStoppedAnimation<Color>(p.brand),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Text(
+              extracting
+                  ? ''
+                  : '${_formatSize(_downloadedSize.toDouble())} / ${_formatSize(total.toDouble())}',
+              style: TextStyle(fontSize: 12, color: p.textSecondary),
+            ),
+            const Spacer(),
+            if (remainSeconds != null && remainSeconds > 0)
+              Text(
+                '${translate('Remaining')} ${_formatDuration(remainSeconds)}',
+                style: TextStyle(fontSize: 12, color: p.textTertiary),
+              ),
+          ],
+        ),
+      ],
     );
+  }
+
+  static String _formatSize(double bytes) {
+    if (bytes < 1024) return '${bytes.toStringAsFixed(0)} B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+
+  static String _formatDuration(double seconds) {
+    final s = seconds.clamp(0, 359999).toInt();
+    if (s < 60) return '${s}s';
+    final m = s ~/ 60;
+    final r = s % 60;
+    return '${m}m ${r.toString().padLeft(2, '0')}s';
   }
 }
