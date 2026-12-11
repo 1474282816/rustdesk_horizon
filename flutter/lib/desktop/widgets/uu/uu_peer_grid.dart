@@ -193,10 +193,10 @@ class _UuPeerGridState extends State<UuPeerGrid> {
     return GridView.builder(
       padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 240,
-        mainAxisExtent: 104,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 12,
+        maxCrossAxisExtent: 264,
+        mainAxisExtent: 208,
+        crossAxisSpacing: 14,
+        mainAxisSpacing: 14,
       ),
       itemCount: peers.length,
       itemBuilder: (context, i) {

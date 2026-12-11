@@ -79,143 +79,193 @@ class _UuPeerCardState extends State<UuPeerCard> {
       onExit: (_) => setState(() => _hovering = false),
       child: GestureDetector(
         onDoubleTap: widget.onConnect,
-        child: Stack(
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
-              height: 104,
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              decoration: BoxDecoration(
-                color: p.panel,
-                borderRadius: UuTheme.borderRadiusContainer,
-                border: Border.all(
-                  color: _hovering ? p.brandBorder : p.borderLight,
-                ),
-                boxShadow: _hovering
-                    ? [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.08),
-                          blurRadius: 8,
-                          offset: const Offset(0, 2),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: _buildBody(context, p),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOut,
+          decoration: BoxDecoration(
+            color: p.panel,
+            borderRadius: UuTheme.borderRadiusCard,
+            border: Border.all(
+              color: _hovering ? p.brandBorder : p.borderLight,
             ),
-            // 标签色条：贴在卡片右上角，和旧卡片位置一致
-            if (_tagColors.isNotEmpty)
-              Positioned(
-                top: 6,
-                right: 10,
-                child: Tooltip(
-                  message:
-                      '${translate('Tags')}: ${widget.peer.tags.join(', ')}',
-                  child: CustomPaint(
-                    painter: TagPainter(radius: 3, colors: _tagColors),
-                  ),
-                ),
-              ),
-          ],
+            boxShadow: _hovering
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.10),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ]
+                : null,
+          ),
+          child: ClipRRect(
+            borderRadius: UuTheme.borderRadiusCard,
+            child: Column(
+              children: [
+                _preview(p),
+                Expanded(child: _buildBody(context, p)),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildBody(BuildContext context, UuPalette p) {
-    return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  _platformIcon(p),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: UuTheme.fontBody,
-                        fontWeight: FontWeight.w600,
-                        color: p.textPrimary,
-                      ),
-                    ),
-                  ),
-                  _statusDot(p),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                _subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: UuTheme.fontCaption,
-                  color: p.textTertiary,
+  /// 顶部预览区：平台色渐变 + 大号平台图标水印 + 在线状态胶囊。
+  ///
+  /// 这里还没有接实时缩略图（那需要给每台设备开一路低帧率预览流），
+  /// 先用「平台壁纸」把卡片撑成设备墙的体量，信息密度和 DeskHub 一致。
+  Widget _preview(UuPalette p) {
+    final color = _platformColor(p);
+    return Container(
+      height: 108,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            color.withOpacity(0.24),
+            color.withOpacity(0.05),
+          ],
+        ),
+      ),
+      child: Stack(
+        children: [
+          Center(
+            child: Opacity(
+              opacity: 0.55,
+              child: _platformIcon(p, size: 46, color: color),
+            ),
+          ),
+          Positioned(left: 10, top: 10, child: _statusPill(p)),
+          if (_tagColors.isNotEmpty)
+            Positioned(
+              top: 10,
+              right: 10,
+              child: Tooltip(
+                message: '${translate('Tags')}: ${widget.peer.tags.join(', ')}',
+                child: CustomPaint(
+                  painter: TagPainter(radius: 3, colors: _tagColors),
                 ),
               ),
-              const Spacer(),
-              Row(
-                children: [
-                  // 上游语言表里没有 "Online"/"Offline" 这两个 key，
-                  // 直接显示会漏出英文；这里只用状态点 + 悬停提示，
-                  // 和旧卡片的 getOnline() 行为一致。
-                  Tooltip(
-                    message: translate(
-                        widget.peer.online ? 'Online' : 'Offline'),
-                    waitDuration: const Duration(seconds: 1),
-                    child: Text(
-                      _statusText,
-                      style: TextStyle(
-                        fontSize: UuTheme.fontCaption,
-                        color:
-                            widget.peer.online ? p.success : p.textPlaceholder,
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  // 悬停才可见，但**不能**写成 if (_hovering) ... 把它从树上摘掉。
-                  // 原因：点开「更多」菜单后鼠标移到弹层上，卡片收到 onExit
-                  // 触发重建，按钮被卸载；而 PopupMenuButton 在菜单关闭时
-                  // 会先检查 mounted，为 false 就直接 return，onSelected 永远
-                  // 不回调 —— 表现就是菜单点了没反应（加收藏无效就是这个）。
-                  // 用 opacity + IgnorePointer 常驻：状态不丢，点不到也不吃事件。
-                  IgnorePointer(
-                    ignoring: !_hovering,
-                    child: AnimatedOpacity(
-                      opacity: _hovering ? 1 : 0,
-                      duration: const Duration(milliseconds: 90),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _connectButton(p),
-                          const SizedBox(width: 4),
-                          _menuButton(p),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          );
-  }
-
-  Widget _statusDot(UuPalette p) {
-    return Container(
-      width: 8,
-      height: 8,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: widget.peer.online ? p.success : p.offline,
+            ),
+        ],
       ),
     );
   }
 
+  Widget _buildBody(BuildContext context, UuPalette p) {
+    // 动作按钮常驻：设备墙是「一眼扫过去点一个」的界面，
+    // 悬停才出现会让用户以为卡片不能点。
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: UuTheme.fontBody,
+              fontWeight: FontWeight.w600,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            _subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: UuTheme.fontCaption,
+              color: p.textTertiary,
+            ),
+          ),
+          const Spacer(),
+          Row(
+            children: [
+              _platformChip(p),
+              const Spacer(),
+              _connectButton(p),
+              const SizedBox(width: 2),
+              _menuButton(p),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusPill(UuPalette p) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: p.panel.withOpacity(0.88),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: p.borderLight),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: widget.peer.online ? p.success : p.offline,
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            _statusText,
+            style: TextStyle(
+              fontSize: 11,
+              color: widget.peer.online ? p.success : p.textTertiary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _platformChip(UuPalette p) {
+    final platform = widget.peer.platform;
+    if (platform.isEmpty) return const SizedBox.shrink();
+    final color = _platformColor(p);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        platform,
+        style: TextStyle(fontSize: 11, color: color),
+      ),
+    );
+  }
+
+  Color _platformColor(UuPalette p) {
+    switch (widget.peer.platform) {
+      case kPeerPlatformMacOS:
+        return const Color(0xFF8E8E93);
+      case kPeerPlatformLinux:
+        return const Color(0xFFE6A23C);
+      case kPeerPlatformAndroid:
+        return const Color(0xFF52C41A);
+      case kPeerPlatformWindows:
+        return p.brand;
+      default:
+        return p.brand;
+    }
+  }
+
   /// 平台图标。assets 里的 svg 是白色描边（原本画在深色底上），
   /// 这里统一用文字色重绘，浅色/深色主题下都看得见。
-  Widget _platformIcon(UuPalette p) {
+  Widget _platformIcon(UuPalette p, {double size = 18, Color? color}) {
     final platform = widget.peer.platform;
     String? name;
     if (platform.isEmpty) {
@@ -229,12 +279,13 @@ class _UuPeerCardState extends State<UuPeerCard> {
     } else {
       name = 'win';
     }
-    if (name == null) return const SizedBox(width: 18, height: 18);
+    if (name == null) return SizedBox(width: size, height: size);
     return SvgPicture.asset(
       'assets/$name.svg',
-      width: 18,
-      height: 18,
-      colorFilter: ColorFilter.mode(p.textSecondary, BlendMode.srcIn),
+      width: size,
+      height: size,
+      colorFilter:
+          ColorFilter.mode(color ?? p.textSecondary, BlendMode.srcIn),
     );
   }
 
