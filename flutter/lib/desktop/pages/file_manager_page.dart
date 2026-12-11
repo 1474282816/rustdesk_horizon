@@ -84,6 +84,9 @@ class _FileManagerPageState extends State<FileManagerPage>
   final _mouseFocusScope = Rx<MouseFocusScope>(MouseFocusScope.none);
 
   final _dropMaskVisible = false.obs; // TODO impl drop mask
+  /// 底部「传输列表」是否展开。CrossDesk 的双栏布局里传输队列在底部，
+  /// 不再占掉右侧一整列，两个文件区各多出约 1/5 的宽度。
+  final _showTransfers = true.obs;
   final _overlayKeyState = OverlayKeyState();
   final _uniqueKey = UniqueKey();
 
@@ -164,18 +167,28 @@ class _FileManagerPageState extends State<FileManagerPage>
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Row(
+          body: Column(
             children: [
-              if (!isWeb)
-                Flexible(
-                    flex: 3,
-                    child: dropArea(FileManagerView(
-                        model.localController, _ffi, _mouseFocusScope))),
-              Flexible(
-                  flex: 3,
-                  child: dropArea(FileManagerView(
-                      model.remoteController, _ffi, _mouseFocusScope))),
-              Flexible(flex: 2, child: statusList())
+              Expanded(
+                child: Row(
+                  children: [
+                    if (!isWeb)
+                      Expanded(
+                          child: dropArea(FileManagerView(
+                              model.localController, _ffi, _mouseFocusScope))),
+                    // 两栏之间一条发丝线，边界清楚但不抢眼
+                    if (!isWeb)
+                      Container(
+                        width: 1,
+                        color: Theme.of(context).dividerColor.withOpacity(0.6),
+                      ),
+                    Expanded(
+                        child: dropArea(FileManagerView(model.remoteController,
+                            _ffi, _mouseFocusScope))),
+                  ],
+                ),
+              ),
+              statusList(),
             ],
           ),
         ));
@@ -332,39 +345,105 @@ class _FileManagerPageState extends State<FileManagerPage>
           itemCount: jobController.jobTable.length,
         );
 
-    return PreferredSize(
-      preferredSize: const Size(200, double.infinity),
-      child: Container(
-          margin: const EdgeInsets.only(top: 16.0, bottom: 16.0, right: 16.0),
-          padding: const EdgeInsets.all(8.0),
-          child: Obx(
-            () => jobController.jobTable.isEmpty
-                ? generateCard(
-                    Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          SvgPicture.asset(
-                            "assets/transfer.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                            height: 40,
-                          ).paddingOnly(bottom: 10),
-                          Text(
-                            translate("No transfers in progress"),
-                            textAlign: TextAlign.center,
-                            textScaler: TextScaler.linear(1.20),
-                            style: TextStyle(
-                                color:
-                                    Theme.of(context).tabBarTheme.labelColor),
-                          ),
-                        ],
+    // 传输队列放到页面底部：两个文件区平分宽度，队列可以收起。
+    return Obx(() {
+      final jobs = jobController.jobTable;
+      final expanded = _showTransfers.value;
+      final p = Theme.of(context);
+      return Container(
+        decoration: BoxDecoration(
+          color: p.cardColor,
+          border: Border(
+            top: BorderSide(color: p.dividerColor.withOpacity(0.6)),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            InkWell(
+              onTap: () => _showTransfers.value = !expanded,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                child: Row(
+                  children: [
+                    Icon(Icons.swap_vert_rounded,
+                        size: 16, color: MyTheme.accent),
+                    const SizedBox(width: 8),
+                    Text(
+                      translate('Transfers'),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: p.textTheme.bodyMedium?.color,
                       ),
                     ),
-                  )
-                : statusListView(jobController.jobTable),
-          )),
-    );
+                    if (jobs.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: MyTheme.accent.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          jobs.length.toString(),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: MyTheme.accent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    Icon(
+                      expanded
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.keyboard_arrow_up_rounded,
+                      size: 18,
+                      color: p.textTheme.bodySmall?.color,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (expanded)
+              SizedBox(
+                height: 168,
+                child: jobs.isEmpty
+                    ? Center(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SvgPicture.asset(
+                              "assets/transfer.svg",
+                              colorFilter: svgColor(
+                                  p.tabBarTheme.labelColor ??
+                                      p.colorScheme.onSurface),
+                              height: 16,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              translate("No transfers in progress"),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: p.textTheme.bodySmall?.color,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                        child: statusListView(jobs),
+                      ),
+              ),
+          ],
+        ),
+      );
+    });
   }
 
   void handleDragDone(DropDoneDetails details, bool isLocal) {
