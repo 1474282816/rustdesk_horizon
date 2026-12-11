@@ -49,5 +49,7 @@ jobs:
       upload-artifact: true
       upload-tag: ${{ needs.prepare.outputs.tag }}
       asset-version: ${{ needs.prepare.outputs.version }}
+      # 发版只出 Windows 安装包；其他平台可以在 workflow_dispatch 里改 platforms 手动全量构建。
+      platforms: windows
       # tag 推送时默认真发布；手动触发时默认只出包
       publish-release: ${{ github.event_name == 'push' && true || inputs.publish-release }}

@@ -17,6 +17,11 @@ on:
       asset-version:
         type: string
         default: ""
+      # 逗号分隔的构建平台：windows / linux / android / ios / macos / web，all 表示全部。
+      # 本项目实际发布的是 Windows 安装包，默认只构建 Windows，避免无关平台失败拖慢发布。
+      platforms:
+        type: string
+        default: "windows"
 
 # NOTE: F-Droid builder script 'flutter/build_fdroid.sh' reads environment
 # variables from this workflow!
@@ -76,6 +81,7 @@ jobs:
       fail-fast: false
 
   build-for-windows-flutter:
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'windows') }}
     name: ${{ matrix.job.target }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
@@ -516,7 +522,7 @@ jobs:
             ./SignOutput/fulldesk-*.exe
 
   build-fulldesk-ios:
-    if: ${{ inputs.upload-artifact }}
+    if: ${{ inputs.upload-artifact && (inputs.platforms == 'all' || contains(inputs.platforms, 'ios')) }}
     name: build fulldesk ios ipa
     runs-on: ${{ matrix.job.os }}
     needs: [generate-bridge]
@@ -648,6 +654,7 @@ jobs:
 
 
   build-for-macOS:
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'macos') }}
     name: ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     needs: [generate-bridge]
@@ -865,7 +872,7 @@ jobs:
       - build-for-macOS
       - build-for-windows-flutter
     runs-on: ubuntu-latest
-    if: ${{ inputs.upload-artifact }}
+    if: ${{ inputs.upload-artifact && inputs.platforms == 'all' }}
     steps:
       - name: Download Artifacts
         uses: actions/download-artifact@v4
@@ -892,6 +899,7 @@ jobs:
           files: fulldesk-${{ env.VERSION }}-unsigned.tar.gz
 
   build-fulldesk-android:
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'android') }}
     needs: [generate-bridge]
     name: build fulldesk android apk ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
@@ -1186,7 +1194,7 @@ jobs:
   build-fulldesk-android-universal:
     needs: [build-fulldesk-android]
     name: build fulldesk android universal apk
-    if: ${{ inputs.upload-artifact }}
+    if: ${{ inputs.upload-artifact && (inputs.platforms == 'all' || contains(inputs.platforms, 'android')) }}
     runs-on: ubuntu-24.04
     env:
       reltype: release
@@ -1368,6 +1376,7 @@ jobs:
             signed-apk/fulldesk-${{ env.VERSION }}-universal${{ env.suffix }}.apk
 
   build-fulldesk-linux:
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
     needs: [generate-bridge]
     name: build fulldesk linux ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.on }}
@@ -1693,7 +1702,11 @@ jobs:
         with:
           packages:
           scripts: |
-            cd res && HBB=`pwd`/.. FLUTTER=1 makepkg -f --nodeps
+            cd res
+            # PKGBUILD 里的 pkgver 是写死的 1.0.0，跟 tag 不同步会导致
+            # 后面按 $VERSION 找不到 .zst 文件，这里先改成当前版本号。
+            sed -i "s/^pkgver=.*/pkgver=${VERSION}/" PKGBUILD
+            HBB=`pwd`/.. FLUTTER=1 makepkg -f --nodeps
 
       - name: Rename archlinux package
         if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
@@ -1943,7 +1956,7 @@ jobs:
     name: Build appimage ${{ matrix.job.target }}
     needs: [build-fulldesk-linux]
     runs-on: ubuntu-22.04
-    if: ${{ inputs.upload-artifact }}
+    if: ${{ inputs.upload-artifact && (inputs.platforms == 'all' || contains(inputs.platforms, 'linux')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1998,6 +2011,7 @@ jobs:
             ./appimage/fulldesk-${{ env.VERSION }}-*.AppImage
 
   build-flatpak:
+    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
     name: Build flatpak ${{ matrix.job.target }}${{ matrix.job.suffix }}
     needs:
       - build-fulldesk-linux
