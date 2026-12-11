@@ -246,6 +246,19 @@ class UuLocalInfoCard extends StatelessWidget {
                   ),
                   _iconBtn(
                     context,
+                    Icons.content_copy_rounded,
+                    uuT('Copy ID and password', '复制访问码和密码'),
+                    () {
+                      // 纯数字 ID + 空格 + 密码：对方「一键粘贴」直接解析，
+                      // 手抄也不容易看错
+                      final text =
+                          '${model.serverId.text.replaceAll(' ', '')} ${model.serverPasswd.text}';
+                      Clipboard.setData(ClipboardData(text: text));
+                      showToast(uuT('Copied', '已复制'));
+                    },
+                  ),
+                  _iconBtn(
+                    context,
                     Icons.refresh,
                     translate('Refresh Password'),
                     () => bind.mainUpdateTemporaryPassword(),

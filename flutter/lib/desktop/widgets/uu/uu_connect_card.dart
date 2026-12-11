@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
@@ -32,6 +33,12 @@ class _UuConnectCardState extends State<UuConnectCard> {
   final _idController = IDTextEditingController();
   final _focusNode = FocusNode();
 
+  /// 「一键粘贴」从剪贴板解析出来的密码。
+  /// 剪贴板格式是「<ID> <密码>」（被控端一键复制写进去的），
+  /// 粘贴后点连接直接用这个密码，不用再手输。
+  String? _pastedPassword;
+  String _pastedForId = '';
+
   /// 历史设备联想。和旧连接页用同一套数据源与组件。
   final _allPeersLoader = AllPeersLoader();
   Iterable<Peer> _autocompleteOpts = const Iterable<Peer>.empty();
@@ -41,6 +48,7 @@ class _UuConnectCardState extends State<UuConnectCard> {
     super.initState();
     _allPeersLoader.init(setState);
     _focusNode.addListener(_onFocusChanged);
+    _idController.addListener(_onIdChanged);
     // 挂到 Get 上，`connect()` 内部会通过 Get.find 回填格式化后的 ID
     if (!Get.isRegistered<IDTextEditingController>()) {
       Get.put<IDTextEditingController>(_idController);
@@ -59,6 +67,7 @@ class _UuConnectCardState extends State<UuConnectCard> {
   void dispose() {
     _allPeersLoader.clear();
     _focusNode.removeListener(_onFocusChanged);
+    _idController.removeListener(_onIdChanged);
     _focusNode.dispose();
     if (Get.isRegistered<IDTextEditingController>() &&
         identical(Get.find<IDTextEditingController>(), _idController)) {
@@ -72,6 +81,51 @@ class _UuConnectCardState extends State<UuConnectCard> {
     if (_focusNode.hasFocus && _allPeersLoader.needLoad) {
       _allPeersLoader.getAllPeers();
     }
+  }
+
+  void _onIdChanged() {
+    // 粘贴完用户又改了 ID，密码就不作数了
+    if (_pastedPassword != null && _idController.id != _pastedForId) {
+      _pastedPassword = null;
+    }
+  }
+
+  /// 一键粘贴：从剪贴板取「ID 密码」或单个 ID。
+  ///
+  /// 兼容被控端「复制访问码和密码」写进去的格式 `<纯数字ID> <密码>`，
+  /// 也兼容用户从别处复制的带空格 ID（`1 028 632 821 7bi6my`）——
+  /// 先吃掉开头连续的「数字 + 空格」，剩下的就是密码。
+  Future<void> _pasteAndFill() async {
+    String raw = '';
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      raw = (data?.text ?? '').trim();
+    } catch (_) {}
+    if (raw.isEmpty) {
+      showToast(uuT('Clipboard is empty', '剪贴板为空'));
+      return;
+    }
+    // 只取第一行，避免多行文本干扰
+    raw = raw.split(RegExp(r'[\r\n]')).first.trim();
+    final match = RegExp(r'^([\d\s]{5,})').firstMatch(raw);
+    if (match == null) {
+      showToast(uuT('No valid ID in clipboard', '剪贴板里没有有效 ID'));
+      return;
+    }
+    final id = match.group(1)!.replaceAll(RegExp(r'\D'), '');
+    if (id.length < 5) {
+      showToast(uuT('No valid ID in clipboard', '剪贴板里没有有效 ID'));
+      return;
+    }
+    var rest = raw.substring(match.group(1)!.length).trim();
+    rest = rest.replaceFirst(RegExp(r'^[\s,，:：/]+'), '');
+    _pastedPassword = rest.isEmpty ? null : rest;
+    _pastedForId = id;
+    _idController.id = id;
+    setState(() {});
+    showToast(_pastedPassword == null
+        ? uuT('ID pasted', '已粘贴 ID')
+        : uuT('ID and password pasted', '已粘贴 ID 和密码'));
   }
 
   /// 和旧连接页同样的匹配规则：ID / 用户名 / 主机名 / 别名
@@ -103,7 +157,8 @@ class _UuConnectCardState extends State<UuConnectCard> {
     connect(context, id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
-        isTerminal: isTerminal);
+        isTerminal: isTerminal,
+        password: _pastedPassword);
   }
 
   @override
@@ -190,6 +245,18 @@ class _UuConnectCardState extends State<UuConnectCard> {
             hintText: uuT('Enter Remote ID', '输入对方 ID'),
             prefix: Icon(Icons.computer_outlined,
                 size: 16, color: p.textTertiary),
+            suffix: InkWell(
+              onTap: _pasteAndFill,
+              borderRadius: BorderRadius.circular(6),
+              child: Tooltip(
+                message: uuT('Paste ID and password', '粘贴 ID 和密码'),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(Icons.content_paste_rounded,
+                      size: 16, color: p.textTertiary),
+                ),
+              ),
+            ),
             height: _kControlHeight,
             inputFormatters: [IDTextInputFormatter()],
             keyboardType: TextInputType.visiblePassword,
