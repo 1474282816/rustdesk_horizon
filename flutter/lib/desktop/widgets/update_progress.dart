@@ -24,6 +24,28 @@ void handleUpdate(String releasePageUrl) {
   }
   downloadUrl = '$downloadUrl/$downloadFile';
 
+  // 非模态：下载进度放在主窗口右下角，不再弹阻塞式对话框
+  final overlay = globalKey.currentState?.overlay;
+  if (overlay == null) {
+    _showUpdateDialog(releasePageUrl, downloadUrl);
+    return;
+  }
+  late OverlayEntry entry;
+  entry = OverlayEntry(
+    builder: (_) => _UpdateFloatingCard(
+      releasePageUrl: releasePageUrl,
+      downloadUrl: downloadUrl,
+      onDismiss: () {
+        if (entry.mounted) entry.remove();
+      },
+    ),
+  );
+  overlay.insert(entry);
+}
+
+/// 兜底：拿不到主窗口 overlay 时（极早期调用）仍然用对话框，
+/// 保证下载流程可用，不至于点了「更新」没反应。
+void _showUpdateDialog(String releasePageUrl, String downloadUrl) {
   SimpleWrapper downloadId = SimpleWrapper('');
   SimpleWrapper<VoidCallback> onCanceled = SimpleWrapper(() {});
   gFFI.dialogManager.dismissAll();
@@ -62,9 +84,12 @@ class UpdateProgress extends StatefulWidget {
   final String downloadUrl;
   final SimpleWrapper downloadId;
   final SimpleWrapper onCanceled;
+  /// 下载完成后回调（非模态卡片用它切换成「下载完成」状态）。
+  /// 为空时保持旧行为：直接弹安装确认框。
+  final VoidCallback? onCompleted;
   UpdateProgress(
       this.releasePageUrl, this.downloadUrl, this.downloadId, this.onCanceled,
-      {Key? key})
+      {this.onCompleted, Key? key})
       : super(key: key);
 
   @override
@@ -234,7 +259,11 @@ class UpdateProgressState extends State<UpdateProgress> {
                 key: 'extract-update-dmg', value: widget.downloadUrl);
             _isExtracting.value = true;
           } else {
-            updateMsgBox();
+            if (widget.onCompleted != null) {
+              widget.onCompleted!();
+            } else {
+              updateMsgBox();
+            }
           }
         }
       } else {
@@ -353,5 +382,148 @@ class UpdateProgressState extends State<UpdateProgress> {
     final m = s ~/ 60;
     final r = s % 60;
     return '${m}m ${r.toString().padLeft(2, '0')}s';
+  }
+}
+
+/// 主窗口右下角的下载进度卡片。
+///
+/// 原来的下载进度是模态对话框，下载期间挡住整个界面；改成悬浮卡片后
+/// 用户可以继续操作主界面，卡片只在下载相关的状态下更新。
+class _UpdateFloatingCard extends StatefulWidget {
+  final String releasePageUrl;
+  final String downloadUrl;
+  final VoidCallback onDismiss;
+
+  const _UpdateFloatingCard({
+    required this.releasePageUrl,
+    required this.downloadUrl,
+    required this.onDismiss,
+  });
+
+  @override
+  State<_UpdateFloatingCard> createState() => _UpdateFloatingCardState();
+}
+
+class _UpdateFloatingCardState extends State<_UpdateFloatingCard> {
+  final SimpleWrapper downloadId = SimpleWrapper('');
+  final SimpleWrapper<VoidCallback> onCanceled = SimpleWrapper(() {});
+  bool _done = false;
+  bool _closing = false;
+
+  Future<void> _close() async {
+    if (_closing) return;
+    _closing = true;
+    if (!_done) {
+      onCanceled.value();
+      await bind.mainSetCommon(
+          key: 'cancel-downloader', value: downloadId.value);
+      // 等下载器真正退出，避免残留下载进程继续写文件
+      for (int i = 0; i < 10; i++) {
+        await Future.delayed(const Duration(milliseconds: 300));
+        final isCanceled = 'error:Downloader not found' ==
+            await bind.mainGetCommon(key: 'download-data-${downloadId.value}');
+        if (isCanceled) break;
+      }
+    }
+    widget.onDismiss();
+  }
+
+  void _install() {
+    bind.mainSetCommon(key: 'update-me', value: widget.downloadUrl);
+    widget.onDismiss();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
+    return Align(
+      alignment: Alignment.bottomRight,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            width: 380,
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 14),
+            decoration: BoxDecoration(
+              color: p.panel,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: p.borderLight),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.24),
+                  blurRadius: 20,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      _done
+                          ? Icons.check_circle_outline
+                          : Icons.download_outlined,
+                      size: 16,
+                      color: _done ? p.success : p.brand,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _done
+                            ? translate('Download complete')
+                            : translate('Downloading {$appName}'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      onTap: _close,
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(Icons.close,
+                            size: 16, color: p.textTertiary),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                UpdateProgress(
+                  widget.releasePageUrl,
+                  widget.downloadUrl,
+                  downloadId,
+                  onCanceled,
+                  onCompleted: () {
+                    if (mounted) setState(() => _done = true);
+                  },
+                ),
+                if (_done) ...[
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    height: 32,
+                    child: ElevatedButton(
+                      onPressed: _install,
+                      child: Text(
+                        translate('Update now'),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
