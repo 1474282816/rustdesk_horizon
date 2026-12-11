@@ -2,6 +2,7 @@ import 'package:auto_size_text/auto_size_text.dart';
 import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -563,53 +564,126 @@ class QualityMonitor extends StatelessWidget {
   QualityMonitor(this.qualityMonitorModel);
 
   Widget _row(String info, String? value, {Color? rightColor}) {
-    return Row(
-      children: [
-        Expanded(
-            flex: 8,
-            child: AutoSizeText(info,
-                style: TextStyle(color: Color.fromARGB(255, 210, 210, 210)),
-                textAlign: TextAlign.right,
-                maxLines: 1)),
-        Spacer(flex: 1),
-        Expanded(
-            flex: 8,
-            child: AutoSizeText(value ?? '',
-                style: TextStyle(color: rightColor ?? Colors.white),
-                maxLines: 1)),
-      ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 9,
+            child: AutoSizeText(
+              info,
+              style: const TextStyle(
+                color: Color(0xFFA8ABB2),
+                fontSize: 11,
+              ),
+              maxLines: 1,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 11,
+            child: AutoSizeText(
+              value ?? '-',
+              style: TextStyle(
+                color: rightColor ?? Colors.white,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+              textAlign: TextAlign.right,
+              maxLines: 1,
+            ),
+          ),
+        ],
+      ),
     );
+  }
+
+  /// 连接方式（直连/中继 + 加密与否）。数据来自 ConnectionTypeState，
+  /// 老版本对端没有上报时显示 '-'。
+  String _connectionText(BuildContext context) {
+    final ffi = qualityMonitorModel.parent.target;
+    if (ffi == null || ffi.id.isEmpty) return '-';
+    try {
+      final ct = ConnectionTypeState.find(ffi.id);
+      if (!ct.isValid()) return '-';
+      final direct = ct.direct.value == ConnectionType.strDirect;
+      final secure = ct.secure.value == ConnectionType.strSecure;
+      return translate(direct
+          ? (secure
+              ? 'Direct and encrypted connection'
+              : 'Direct and unencrypted connection')
+          : (secure
+              ? 'Relayed and encrypted connection'
+              : 'Relayed and unencrypted connection'));
+    } catch (_) {
+      return '-';
+    }
+  }
+
+  String _resolutionText() {
+    final ffi = qualityMonitorModel.parent.target;
+    if (ffi == null) return '-';
+    final pi = ffi.ffiModel.pi;
+    final i = pi.currentDisplay;
+    if (i >= 0 && i < pi.displays.length) {
+      final d = pi.displays[i];
+      return '${d.width}×${d.height}';
+    }
+    if (pi.displays.isNotEmpty) return pi.displays.length.toString();
+    return '-';
   }
 
   @override
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
       value: qualityMonitorModel,
       child: Consumer<QualityMonitorModel>(
-          builder: (context, qualityMonitorModel, child) => qualityMonitorModel
-                  .show
-              ? Container(
-                  constraints: BoxConstraints(maxWidth: 200),
-                  padding: const EdgeInsets.all(8),
-                  color: MyTheme.canvasColor.withAlpha(150),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _row("Speed", qualityMonitorModel.data.speed ?? '-'),
-                      _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      // let delay be 0 if fps is 0
-                      _row(
-                          "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
-                          rightColor: Colors.green),
-                      _row("Target Bitrate",
-                          "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
-                      _row(
-                          "Codec", qualityMonitorModel.data.codecFormat ?? '-'),
-                      _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
-                    ],
-                  ),
-                )
-              : const SizedBox.shrink()));
+          builder: (context, qualityMonitorModel, child) =>
+              qualityMonitorModel.show
+                  ? Container(
+                      constraints: const BoxConstraints(maxWidth: 248),
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xE61B1C1F),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0x24FFFFFF)),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x40000000),
+                            blurRadius: 12,
+                            offset: Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _row(translate('Connection'), _connectionText(context)),
+                          _row(translate('Resolution'), _resolutionText()),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 4),
+                            child: Divider(height: 1, color: Color(0x24FFFFFF)),
+                          ),
+                          _row(translate('Speed'),
+                              qualityMonitorModel.data.speed ?? '-'),
+                          _row('${translate('FPS')}',
+                              qualityMonitorModel.data.fps ?? '-'),
+                          // let delay be 0 if fps is 0
+                          _row(
+                              translate('Delay'),
+                              "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
+                              rightColor: const Color(0xFF52C41A)),
+                          _row(
+                              translate('Target Bitrate'),
+                              "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
+                          _row(translate('Codec'),
+                              qualityMonitorModel.data.codecFormat ?? '-'),
+                          _row(translate('Chroma'),
+                              qualityMonitorModel.data.chroma ?? '-'),
+                        ],
+                      ),
+                    )
+                  : const SizedBox.shrink()));
 }
 
 class BlockableOverlayState extends OverlayKeyState {

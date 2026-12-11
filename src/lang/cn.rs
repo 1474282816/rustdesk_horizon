@@ -616,6 +616,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
             "还没有可信设备。开启后，通过两步验证登录的设备会自动出现在这里。",
         ),
         ("Clear all", "全部清除"),
+        ("Target Bitrate", "目标码率"),
+        ("Chroma", "色度采样"),
         ("Enter privacy mode", "进入隐私模式"),
         ("Exit privacy mode", "退出隐私模式"),
         ("idd_not_support_under_win10_2004_tip", "不支持 Indirect display driver 。需要 Windows 10 版本 2004 及更高的版本。"),
