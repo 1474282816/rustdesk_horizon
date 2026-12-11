@@ -113,70 +113,63 @@ class _UuTextFieldState extends State<UuTextField> {
               const SizedBox(width: 6),
             ],
             Expanded(
-              child: Transform.translate(
-                // 中文字形微调。
-                //
-                // 即使把行高钉成 1.0（见下方 style），雅黑的实际字形 ink
-                // 仍落在基线偏上的位置，实测 40px 框里文字中心比框中心低
-                // 约 2px，跟字号大致成比例；另外当（高度 - 字号）是奇数时，
-                // 居中点会落在半像素上，栅格化后整体再偏下 0.5px，一并补掉。
-                offset: Offset(
-                  0,
-                  -widget.fontSize * 0.2 -
-                      ((widget.height - widget.fontSize) % 2 == 1 ? 0.5 : 0),
-                ),
+              // 底部留出 0.6em 的内边距，让输入区整体重心上移 0.3em。
+              //
+              // 原因：雅黑等中文字体的 ascent 远大于 descent，行盒中心比
+              // 字形 ink 中心高；而 EditableText 又是按行盒居中摆放的，
+              // 结果字形（以及光标）一起落在框中心下方约 0.3em 处。
+              // 这里不给 TextField 加 Transform，改用对称性更安全的 Padding：
+              // 输入区高度减少 0.6em 后仍然在剩余空间里居中，
+              // 视觉中心正好上移 0.3em，且不会把文字放到半像素位置上发虚。
+              child: Padding(
+                padding: EdgeInsets.only(bottom: widget.fontSize * 0.6),
                 child: TextField(
-                controller: widget.controller,
-                focusNode: _focusNode,
-                onChanged: widget.onChanged,
-                onSubmitted: widget.onSubmitted,
-                inputFormatters: widget.inputFormatters,
-                keyboardType: widget.keyboardType,
-                obscureText: widget.obscureText,
-                readOnly: widget.readOnly,
-                enabled: widget.enabled,
-                maxLength: widget.maxLength,
-                maxLines: 1,
-                textAlignVertical: TextAlignVertical.center,
-                // 行高钉死成 1.0：
-                //
-                // 默认行高是 fontSize × 字体行高系数（雅黑约 1.32），多出来的
-                // 空间按字体 metrics 分配，中文的 ascent 远大于 descent，
-                // 于是字形中心比行盒中心低 3-5px。固定高度的框里看起来就是
-                // 「placeholder 没垂直居中」。
-                //
-                // height: 1.0 会把 ascent/descent 等比缩放到总和 = fontSize，
-                // 此时字形中心正好落在行盒正中（0.88 - 0.38 = 0.5），
-                // isCollapsed 再把行盒高度直接作为输入区高度，居中即成立。
-                style: TextStyle(
-                  fontSize: widget.fontSize,
-                  height: 1.0,
-                  color: p.textPrimary,
-                ),
-                cursorColor: p.brand,
-                cursorWidth: 1.4,
-                decoration: InputDecoration(
-                  isDense: true,
-                  isCollapsed: true,
-                  filled: false,
-                  counterText: '',
-                  hintText: widget.hintText,
-                  hintStyle: TextStyle(
+                  controller: widget.controller,
+                  focusNode: _focusNode,
+                  onChanged: widget.onChanged,
+                  onSubmitted: widget.onSubmitted,
+                  inputFormatters: widget.inputFormatters,
+                  keyboardType: widget.keyboardType,
+                  obscureText: widget.obscureText,
+                  readOnly: widget.readOnly,
+                  enabled: widget.enabled,
+                  maxLength: widget.maxLength,
+                  maxLines: 1,
+                  textAlignVertical: TextAlignVertical.center,
+                  // 行高保持字体默认（雅黑约 1.32em）。
+                  //
+                  // 之前把 height 锁成 1.0 会把行盒压到和字号等高，中文字形
+                  // ink 会从行盒顶部溢出、整体偏上；而光标是按行盒整高画的，
+                  // 于是就出现「光标比文字低一截、两者对不齐」。
+                  // 用字体自带行高时行盒比字形略宽，字形落在中间，光标上下
+                  // 各露出一点点，这才是正常观感。
+                  style: TextStyle(
                     fontSize: widget.fontSize,
-                    height: 1.0,
-                    color: p.textPlaceholder,
+                    color: p.textPrimary,
                   ),
-                  // 四种状态全部置空：边框由外层 Container 负责，
-                  // 不这么做会继承全局主题再画一圈
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  disabledBorder: InputBorder.none,
-                  errorBorder: InputBorder.none,
-                  focusedErrorBorder: InputBorder.none,
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ).workaroundFreezeLinuxMint(),
+                  cursorColor: p.brand,
+                  cursorWidth: 1.4,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    isCollapsed: true,
+                    filled: false,
+                    counterText: '',
+                    hintText: widget.hintText,
+                    hintStyle: TextStyle(
+                      fontSize: widget.fontSize,
+                      color: p.textPlaceholder,
+                    ),
+                    // 四种状态全部置空：边框由外层 Container 负责，
+                    // 不这么做会继承全局主题再画一圈
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    errorBorder: InputBorder.none,
+                    focusedErrorBorder: InputBorder.none,
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ).workaroundFreezeLinuxMint(),
               ),
             ),
             if (widget.suffix != null) ...[
