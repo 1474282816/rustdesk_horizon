@@ -180,6 +180,13 @@ class UuTheme {
   static const double radiusContainer = 4;
   static const double radiusPopover = 7;
   static const double radiusButton = 3;
+  /// 卡片圆角。CrossDesk 用的是大圆角卡片（14~18），
+  /// 比原先 4px 的「工具软件」观感更现代，设置页统一走这个值。
+  static const double radiusCard = 14;
+  /// 弹层/整页 sheet（设备墙详情、诊断面板）用更大的圆角。
+  static const double radiusSheet = 18;
+  /// 分段控件、胶囊按钮。
+  static const double radiusPill = 10;
 
   static BorderRadius get borderRadiusContainer =>
       BorderRadius.circular(radiusContainer);
@@ -187,6 +194,12 @@ class UuTheme {
       BorderRadius.circular(radiusPopover);
   static BorderRadius get borderRadiusButton =>
       BorderRadius.circular(radiusButton);
+  static BorderRadius get borderRadiusCard =>
+      BorderRadius.circular(radiusCard);
+  static BorderRadius get borderRadiusSheet =>
+      BorderRadius.circular(radiusSheet);
+  static BorderRadius get borderRadiusPill =>
+      BorderRadius.circular(radiusPill);
 
   // ---------------- 间距 ----------------
   static const double spaceXs = 4;
@@ -194,6 +207,7 @@ class UuTheme {
   static const double spaceMd = 12;
   static const double spaceLg = 16;
   static const double spaceXl = 24;
+  static const double space2xl = 32;
 
   // ---------------- 控件尺寸 ----------------
   /// 工具栏按钮（UU 的浮动条按钮约 32x32）
@@ -206,6 +220,10 @@ class UuTheme {
   static const double fontBody = 14;
   static const double fontCaption = 12;
   static const double fontTitle = 16;
+  /// 卡片/分组标题。CrossDesk 的分组标题比正文大一档、加粗、不抢戏。
+  static const double fontSectionTitle = 15;
+  /// 页面大标题（设备墙、诊断面板顶部）。
+  static const double fontPageTitle = 22;
 
   static TextStyle get body =>
       const TextStyle(fontSize: fontBody, color: textPrimary);
@@ -213,6 +231,13 @@ class UuTheme {
       const TextStyle(fontSize: fontCaption, color: textSecondary);
   static TextStyle get title => const TextStyle(
       fontSize: fontTitle, color: textPrimary, fontWeight: FontWeight.w600);
+
+  static TextStyle sectionTitle(Color color) => TextStyle(
+        fontSize: fontSectionTitle,
+        color: color,
+        fontWeight: FontWeight.w600,
+        letterSpacing: 0.1,
+      );
 
   // ---------------- 阴影 ----------------
   /// 弹层阴影（UU:kShadowBlackAlpha26）
