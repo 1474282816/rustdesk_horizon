@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
+import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_controls.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -2734,29 +2736,108 @@ void confrimDeleteTrustedDevicesDialog(
 
 void manageTrustedDeviceDialog() async {
   RxList<TrustedDevice> trustedDevices = (await TrustedDevice.get()).obs;
-  RxList<Uint8List> selectedDevices = RxList.empty();
   gFFI.dialogManager.show((setState, close, context) {
+    final p = UuPalette.of(context);
+
+    Widget emptyState() => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 28),
+          child: Column(
+            children: [
+              Icon(Icons.verified_user_outlined,
+                  size: 34, color: p.textPlaceholder),
+              const SizedBox(height: 10),
+              Text(
+                translate('trusted-devices-empty'),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: UuTheme.fontBody - 1,
+                  color: p.textTertiary,
+                  height: 1.5,
+                ),
+              ),
+            ],
+          ),
+        );
+
     return CustomAlertDialog(
+      contentBoxConstraints: const BoxConstraints(maxWidth: 520),
       title: Text(translate("Manage trusted devices")),
-      content: trustedDevicesTable(trustedDevices, selectedDevices),
+      content: Obx(() {
+        if (trustedDevices.isEmpty) return emptyState();
+        return ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 380),
+          child: ListView.separated(
+            shrinkWrap: true,
+            itemCount: trustedDevices.length,
+            separatorBuilder: (_, __) => const UuRowDivider(indent: 0),
+            itemBuilder: (_, i) {
+              final d = trustedDevices[i];
+              return UuSettingRow(
+                title: d.name.isEmpty ? d.id : d.name,
+                subtitle:
+                    '${d.platform} · ${d.id} · ${translate("Days remaining")} ${d.daysRemaining()}',
+                icon: _trustedDeviceIcon(d.platform),
+                trailing: Tooltip(
+                  message: translate('Delete'),
+                  child: IconButton(
+                    iconSize: 17,
+                    splashRadius: 16,
+                    icon: Icon(Icons.delete_outline, color: p.textTertiary),
+                    onPressed: () {
+                      final selected = RxList<Uint8List>.from([d.hwid]);
+                      confrimDeleteTrustedDevicesDialog(
+                          trustedDevices, selected);
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      }),
       actions: [
-        Obx(() => dialogButton(translate("Delete"),
-                onPressed: selectedDevices.isEmpty
-                    ? null
-                    : () {
-                        confrimDeleteTrustedDevicesDialog(
-                          trustedDevices,
-                          selectedDevices,
-                        );
-                      },
-                isOutline: false)
-            .marginOnly(top: 12)),
-        dialogButton(translate("Close"), onPressed: close, isOutline: true)
-            .marginOnly(top: 12),
+        Obx(() => UuGhostButton(
+              label: translate('Clear all'),
+              icon: Icons.delete_sweep_outlined,
+              onPressed: trustedDevices.isEmpty
+                  ? null
+                  : () {
+                      CommonConfirmDialog(
+                        gFFI.dialogManager,
+                        translate('Clear all'),
+                        () async {
+                          await bind.mainClearTrustedDevices();
+                          trustedDevices.clear();
+                        },
+                      );
+                    },
+            ).marginOnly(top: 12)),
+        UuPrimaryButton(
+          label: translate('Close'),
+          onPressed: close,
+        ).marginOnly(top: 12, left: 8),
       ],
       onCancel: close,
     );
   });
+}
+
+IconData _trustedDeviceIcon(String platform) {
+  switch (platform.toLowerCase()) {
+    case 'windows':
+      return Icons.desktop_windows_outlined;
+    case 'mac os':
+    case 'macos':
+      return Icons.laptop_mac_outlined;
+    case 'linux':
+      return Icons.terminal_outlined;
+    case 'android':
+      return Icons.phone_android_outlined;
+    case 'ios':
+      return Icons.phone_iphone_outlined;
+    default:
+      return Icons.devices_other;
+  }
 }
 
 class TrustedDevice {
@@ -2804,6 +2885,7 @@ class TrustedDevice {
   }
 }
 
+// 移动端「管理可信设备」页仍用表格布局（屏幕窄，列表行放不下三列信息）。
 Widget trustedDevicesTable(
     RxList<TrustedDevice> devices, RxList<Uint8List> selectedDevices) {
   RxBool selectAll = false.obs;
