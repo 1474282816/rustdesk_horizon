@@ -620,6 +620,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Chroma", "色度采样"),
         ("Transfers", "传输列表"),
         ("HDR source (captured as SDR)", "HDR 源（按 SDR 采集）"),
+        ("Project repository", "项目仓库"),
         ("Enter privacy mode", "进入隐私模式"),
         ("Exit privacy mode", "退出隐私模式"),
         ("idd_not_support_under_win10_2004_tip", "不支持 Indirect display driver 。需要 Windows 10 版本 2004 及更高的版本。"),
