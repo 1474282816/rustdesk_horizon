@@ -437,13 +437,14 @@ class _UpdateFloatingCardState extends State<_UpdateFloatingCard> {
   Widget build(BuildContext context) {
     final p = UuPalette.of(context);
     return Align(
-      alignment: Alignment.bottomRight,
+      // 放左下角（侧栏底部上方），不挡右侧内容区
+      alignment: Alignment.bottomLeft,
       child: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
         child: Material(
           color: Colors.transparent,
           child: Container(
-            width: 380,
+            width: 340,
             padding: const EdgeInsets.fromLTRB(16, 12, 12, 14),
             decoration: BoxDecoration(
               color: p.panel,
