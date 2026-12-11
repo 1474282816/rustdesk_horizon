@@ -157,7 +157,7 @@ const String kOptionEnableConfirmClosingTabs = "enable-confirm-closing-tabs";
 const String kOptionAllowAlwaysSoftwareRender = "allow-always-software-render";
 const String kOptionEnableCheckUpdate = "enable-check-update";
 const String kOptionAllowAutoUpdate = "allow-auto-update";
-/// 更新源：auto / github / ghproxy / mirror
+/// 更新源：auto / github / 镜像域名（如 gh-proxy.com）
 const String kOptionUpdateSource = "update-source";
 const String kOptionAllowLinuxHeadless = "allow-linux-headless";
 const String kOptionAllowRemoveWallpaper = "allow-remove-wallpaper";

@@ -965,15 +965,33 @@ pub const OPTION_UPDATE_SOURCE: &str = "update-source";
 /// 单点不可靠：api.github.com 国内经常连不上或被限流（匿名 60 次/小时/IP），
 /// 每个镜像在不同网络下表现也不一样，所以不做“直连优先、失败再换”，
 /// 而是同时发出请求，取最早返回成功的那个（等价于测速取最快）。
-const UPDATE_MIRROR_PREFIXES: &[&str] = &[
-    "https://gh-proxy.com/",
-    "https://ghproxy.net/",
-    "https://ghfast.top/",
-    "https://gh.llkk.cc/",
-    "https://github.moeyy.xyz/",
-    "https://ghproxy.cc/",
-    "https://gh-proxy.net/",
+/// 可选的镜像源：key 是界面下拉框里存的值（也用域名本身，便于识别），value 是前缀。
+///
+/// 这里同时是界面选项、更新检查、安装包下载的唯一来源，避免三处列表写不一致。
+pub(crate) const UPDATE_MIRRORS: &[(&str, &str)] = &[
+    ("gh-proxy.com", "https://gh-proxy.com/"),
+    ("ghproxy.net", "https://ghproxy.net/"),
+    ("ghfast.top", "https://ghfast.top/"),
+    ("gh.llkk.cc", "https://gh.llkk.cc/"),
+    ("github.moeyy.xyz", "https://github.moeyy.xyz/"),
+    ("ghproxy.cc", "https://ghproxy.cc/"),
+    ("gh-proxy.net", "https://gh-proxy.net/"),
 ];
+
+/// 把配置里的更新源 key 解析成镜像前缀；直连 / auto / 旧 key 返回 None。
+///
+/// 兼容 1.0.9 之前保存的 `ghproxy` / `mirror`，升级后不会掉回 auto。
+pub(crate) fn update_mirror_prefix(key: &str) -> Option<&'static str> {
+    let key = match key {
+        "ghproxy" => "gh-proxy.com",
+        "mirror" => "ghproxy.net",
+        other => other,
+    };
+    UPDATE_MIRRORS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, prefix)| *prefix)
+}
 
 /// 最近一次测速胜出的镜像前缀（直连为 None）。
 ///
@@ -1006,20 +1024,21 @@ fn update_prefix_of(url: &str) -> Option<String> {
 
 fn update_source_candidates() -> Vec<String> {
     let api = format!("/repos/{UPDATE_REPO}/releases/latest");
-    match LocalConfig::get_option(OPTION_UPDATE_SOURCE).as_str() {
-        // 用户指定单一源
-        "github" => vec![format!("https://api.github.com{api}")],
-        "ghproxy" => vec![format!("https://gh-proxy.com/https://api.github.com{api}")],
-        "mirror" => vec![format!("https://ghproxy.net/https://api.github.com{api}")],
-        // auto / 空 / 未知值：并发测速，取最快的成功响应
-        _ => {
-            let mut urls = vec![format!("https://api.github.com{api}")];
-            for prefix in UPDATE_MIRROR_PREFIXES {
-                urls.push(format!("{prefix}https://api.github.com{api}"));
-            }
-            urls
-        }
+    let source = LocalConfig::get_option(OPTION_UPDATE_SOURCE);
+    // 用户指定了直连
+    if source == "github" {
+        return vec![format!("https://api.github.com{api}")];
     }
+    // 用户指定了某一个镜像
+    if let Some(prefix) = update_mirror_prefix(&source) {
+        return vec![format!("{prefix}https://api.github.com{api}")];
+    }
+    // auto / 空 / 未知值：并发测速，取最快的成功响应
+    let mut urls = vec![format!("https://api.github.com{api}")];
+    for (_, prefix) in UPDATE_MIRRORS {
+        urls.push(format!("{prefix}https://api.github.com{api}"));
+    }
+    urls
 }
 
 /// 拉取一个更新源，成功返回 (tag, html_url)。

@@ -285,13 +285,11 @@ pub(crate) fn download_url_candidates(url: &str) -> Vec<String> {
     use hbb_common::config::LocalConfig;
     let mut out = Vec::new();
     // 与 common::update_source_candidates 的镜像选择保持一致
-    let prefix = match LocalConfig::get_option(crate::common::OPTION_UPDATE_SOURCE).as_str() {
-        "github" => return vec![url.to_string()],
-        "ghproxy" => "https://gh-proxy.com/",
-        "mirror" => "https://ghproxy.net/",
-        _ => "",
-    };
-    if !prefix.is_empty() {
+    let source = LocalConfig::get_option(crate::common::OPTION_UPDATE_SOURCE);
+    if source == "github" {
+        return vec![url.to_string()];
+    }
+    if let Some(prefix) = crate::common::update_mirror_prefix(&source) {
         // 用户指定了单一镜像，只试它
         if url.contains("github.com") {
             out.push(format!("{}{}", prefix, url));
@@ -305,15 +303,7 @@ pub(crate) fn download_url_candidates(url: &str) -> Vec<String> {
         out.push(format!("{}{}", pref, url));
     }
     out.push(url.to_string());
-    for p in [
-        "https://gh-proxy.com/",
-        "https://ghproxy.net/",
-        "https://ghfast.top/",
-        "https://gh.llkk.cc/",
-        "https://github.moeyy.xyz/",
-        "https://ghproxy.cc/",
-        "https://gh-proxy.net/",
-    ] {
+    for (_, p) in crate::common::UPDATE_MIRRORS {
         let cand = format!("{}{}", p, url);
         if !out.contains(&cand) {
             out.push(cand);

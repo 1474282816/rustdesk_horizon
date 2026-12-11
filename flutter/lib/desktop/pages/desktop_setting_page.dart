@@ -2853,6 +2853,17 @@ class _UpdateSourcePickerState extends State<_UpdateSourcePicker> {
   static const _options = <String, String>{
     'auto': 'Auto (test all, pick fastest)',
     'github': 'GitHub direct',
+    'gh-proxy.com': 'gh-proxy.com',
+    'ghproxy.net': 'ghproxy.net',
+    'ghfast.top': 'ghfast.top',
+    'gh.llkk.cc': 'gh.llkk.cc',
+    'github.moeyy.xyz': 'github.moeyy.xyz',
+    'ghproxy.cc': 'ghproxy.cc',
+    'gh-proxy.net': 'gh-proxy.net',
+  };
+
+  /// 兼容 1.0.9 及之前保存的旧值，避免升级后被当成 auto。
+  static const _legacyOptions = <String, String>{
     'ghproxy': 'gh-proxy.com',
     'mirror': 'ghproxy.net',
   };
@@ -2863,7 +2874,8 @@ class _UpdateSourcePickerState extends State<_UpdateSourcePicker> {
   void initState() {
     super.initState();
     final v = bind.mainGetLocalOption(key: kOptionUpdateSource);
-    if (_options.containsKey(v)) _value = v;
+    final normalized = _legacyOptions[v] ?? v;
+    if (_options.containsKey(normalized)) _value = normalized;
   }
 
   @override
@@ -2880,7 +2892,7 @@ class _UpdateSourcePickerState extends State<_UpdateSourcePicker> {
                   value: e.key,
                   // 镜像域名本身不翻译，但 Auto/GitHub direct 要跟界面语言走
                   child: Text(
-                    e.key == 'ghproxy' || e.key == 'mirror'
+                    e.key != 'auto' && e.key != 'github'
                         ? e.value
                         : translate(e.value),
                     style: const TextStyle(fontSize: 12),
