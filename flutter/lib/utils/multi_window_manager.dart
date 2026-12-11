@@ -165,6 +165,17 @@ class RustDeskMultiWindowManager {
           remoteId,
           overrideType: type,
         ));
+      // 远程会话窗口直接最大化：1280x720 的初始尺寸在 2K/4K 屏上太小，
+      // 用户每次都要手动拉大。延迟一点等窗口真正创建出来再最大化。
+      if (type == WindowType.RemoteDesktop) {
+        Future.delayed(const Duration(milliseconds: 150), () async {
+          try {
+            await windowController.maximize();
+          } catch (e) {
+            debugPrint('maximize remote window failed: $e');
+          }
+        });
+      }
     } else {
       windowController.setTitle(getWindowNameWithId(
         remoteId,
