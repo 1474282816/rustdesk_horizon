@@ -2011,12 +2011,11 @@ jobs:
             ./appimage/fulldesk-${{ env.VERSION }}-*.AppImage
 
   build-flatpak:
-    if: ${{ inputs.platforms == 'all' || contains(inputs.platforms, 'linux') }}
     name: Build flatpak ${{ matrix.job.target }}${{ matrix.job.suffix }}
     needs:
       - build-fulldesk-linux
     runs-on: ${{ matrix.job.on }}
-    if: ${{ inputs.upload-artifact }}
+    if: ${{ inputs.upload-artifact && (inputs.platforms == 'all' || contains(inputs.platforms, 'linux')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -2096,7 +2095,7 @@ jobs:
             flatpak/fulldesk-${{ env.VERSION }}-${{ matrix.job.arch }}${{ matrix.job.suffix }}.flatpak
 
   build-fulldesk-web:
-    if: False
+    if: false
     name: build fulldesk web
     runs-on: ubuntu-22.04
     permissions:
