@@ -2352,9 +2352,18 @@ class _AboutState extends State<_About> {
               const SizedBox(
                 height: 8.0,
               ),
-              SelectionArea(
-                  child: Text('${translate('Version')}: $version')
-                      .marginSymmetric(vertical: 4.0)),
+              // 版本号和「立即检查」同一行：这是用户最先看的地方，
+              // 单独占一行带标签又空又不对齐。
+              Row(
+                children: [
+                  SelectionArea(
+                      child: Text('${translate('Version')}: $version')),
+                  if (!isWeb && !bind.isCustomClient()) ...[
+                    const SizedBox(width: 12),
+                    Expanded(child: _CheckUpdateButton()),
+                  ],
+                ],
+              ).marginSymmetric(vertical: 4.0),
               SelectionArea(
                   child: Text('${translate('Build Date')}: $buildDate')
                       .marginSymmetric(vertical: 4.0)),
@@ -2362,13 +2371,6 @@ class _AboutState extends State<_About> {
                 SelectionArea(
                     child: Text('${translate('Fingerprint')}: $fingerprint')
                         .marginSymmetric(vertical: 4.0)),
-              // 「检查更新」跟版本信息放一起：这里是用户找版本号的地方，
-              // 不再散落在常规页的渲染/编码选项里。
-              if (!isWeb && !bind.isCustomClient())
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: _CheckUpdateButton(),
-                ),
               InkWell(
                   onTap: () {
                     launchUrlString('https://rustdesk.com/privacy.html');
@@ -2786,23 +2788,28 @@ class _CheckUpdateButtonState extends State<_CheckUpdateButton> {
 
   @override
   Widget build(BuildContext context) {
+    // 紧凑版：只有按钮 + 结果文字，和版本号同一行，不再单独占一行带标签
     return Row(
       children: [
         SizedBox(
-          width: 120,
-          child: Text(translate('Check for updates'),
-              style: const TextStyle(fontSize: 12)),
-        ),
-        OutlinedButton(
-          onPressed: _checking ? null : _start,
-          child: _checking
-              ? const SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Text(translate('Check now'),
-                  style: const TextStyle(fontSize: 12)),
+          height: 26,
+          child: OutlinedButton(
+            onPressed: _checking ? null : _start,
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              minimumSize: const Size(0, 26),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: const TextStyle(fontSize: 12),
+            ),
+            child: _checking
+                ? const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(translate('Check now'),
+                    style: const TextStyle(fontSize: 12)),
+          ),
         ),
         if (_result.isNotEmpty)
           Flexible(
@@ -2829,7 +2836,7 @@ class _CheckUpdateButtonState extends State<_CheckUpdateButton> {
             ),
           ),
       ],
-    ).marginOnly(left: _kContentHMargin, top: 4, bottom: 4);
+    );
   }
 }
 
