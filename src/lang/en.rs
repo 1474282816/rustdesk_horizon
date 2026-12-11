@@ -239,6 +239,16 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remaining", "Remaining"),
         ("Download complete", "Download complete"),
         ("Update now", "Update now"),
+        ("Server setup", "Server setup"),
+        (
+            "first-run-server-setup-tip",
+            "Enter the server information provided by your administrator.",
+        ),
+        (
+            "first-run-setup-skip-tip",
+            "Not sure yet? Skip and fill it later under Settings → Network → ID/Relay Server.",
+        ),
+        ("Save", "Save"),
         ("idd_not_support_under_win10_2004_tip", "Indirect display driver is not supported. Windows 10, version 2004 or newer is required."),
         ("input_source_1_tip", "Input source 1"),
         ("input_source_2_tip", "Input source 2"),

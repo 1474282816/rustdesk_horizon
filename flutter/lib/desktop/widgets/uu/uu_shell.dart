@@ -12,6 +12,7 @@ import 'package:flutter_hbb/desktop/widgets/uu/uu_peer_grid.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_sidebar.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_tip_banner.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_first_run_setup.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
@@ -208,6 +209,15 @@ class _UuHomePageState extends State<UuHomePage>
 
   @override
   bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    // 首次安装后弹一次服务器配置引导
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) maybeShowFirstRunSetup(context);
+    });
+  }
 
   @override
   void dispose() {
