@@ -2391,7 +2391,7 @@ class _AboutState extends State<_About> {
                           'https://github.com/1474282816/rustdesk_horizon');
                     },
                     child: Text(
-                      'github.com/1474282816/rustdesk_horizon',
+                      'https://github.com/1474282816/rustdesk_horizon',
                       style: linkStyle,
                     ),
                   ),
