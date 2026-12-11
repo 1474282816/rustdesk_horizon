@@ -660,6 +660,14 @@ class QualityMonitor extends StatelessWidget {
                         children: [
                           _row(translate('Connection'), _connectionText(context)),
                           _row(translate('Resolution'), _resolutionText()),
+                          if (qualityMonitorModel.parent
+                                  .target?.ffiModel.pi.isHdrSource ==
+                              true)
+                            _row(
+                              'HDR',
+                              translate('HDR source (captured as SDR)'),
+                              rightColor: const Color(0xFFE6A23C),
+                            ),
                           const Padding(
                             padding: EdgeInsets.symmetric(vertical: 4),
                             child: Divider(height: 1, color: Color(0x24FFFFFF)),

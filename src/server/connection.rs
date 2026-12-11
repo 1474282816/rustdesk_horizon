@@ -1483,6 +1483,9 @@ impl Connection {
                 "supported_privacy_mode_impl".into(),
                 json!(privacy_mode::get_supported_privacy_mode_impl()),
             );
+            // HDR 识别：被控端任意输出处于 HDR 时告诉控制端，
+            // 界面上提示「源是 HDR，当前按 SDR 采集」。
+            platform_additions.insert("hdr".into(), json!(scrap::dxgi::any_hdr_display()));
         }
         #[cfg(target_os = "linux")]
         {

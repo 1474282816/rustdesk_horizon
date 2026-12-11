@@ -4054,6 +4054,8 @@ class PeerInfo with ChangeNotifier {
 
   bool get isWayland => platformAdditions[kPlatformAdditionsIsWayland] == true;
   bool get isHeadless => platformAdditions[kPlatformAdditionsHeadless] == true;
+  /// 被控端是否接在 HDR 显示器上（当前仍按 SDR 采集）。
+  bool get isHdrSource => platformAdditions['hdr'] == true;
   bool get isInstalled =>
       platform != kPeerPlatformWindows ||
       platformAdditions[kPlatformAdditionsIsInstalled] == true;
