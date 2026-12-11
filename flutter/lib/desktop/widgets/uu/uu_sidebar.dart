@@ -5,8 +5,10 @@ import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_status_bar.dart';
 import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
+import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
+import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 /// 侧栏导航项
@@ -74,6 +76,15 @@ class UuSidebar extends StatelessWidget {
                   _navItem(context, items[i], items[i].index == selectedIndex),
             ),
           ),
+          // 更新下载进度就挂在菜单底部，不挡内容区
+          Obx(() {
+            final info = updateDownloadRx.value;
+            if (info == null) return const SizedBox.shrink();
+            return UpdateSidebarCard(
+              key: ValueKey('update-${info.downloadUrl}'),
+              info: info,
+            );
+          }),
           if (onSettings != null) _settingsItem(context),
           const UuStatusBar(),
           const SizedBox(height: 8),
