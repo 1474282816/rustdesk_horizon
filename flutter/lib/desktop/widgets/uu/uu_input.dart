@@ -113,7 +113,19 @@ class _UuTextFieldState extends State<UuTextField> {
               const SizedBox(width: 6),
             ],
             Expanded(
-              child: TextField(
+              child: Transform.translate(
+                // 中文字形微调。
+                //
+                // 即使把行高钉成 1.0（见下方 style），雅黑的实际字形 ink
+                // 仍落在基线偏上的位置，实测 40px 框里文字中心比框中心低
+                // 约 2px，跟字号大致成比例；另外当（高度 - 字号）是奇数时，
+                // 居中点会落在半像素上，栅格化后整体再偏下 0.5px，一并补掉。
+                offset: Offset(
+                  0,
+                  -widget.fontSize * 0.2 -
+                      ((widget.height - widget.fontSize) % 2 == 1 ? 0.5 : 0),
+                ),
+                child: TextField(
                 controller: widget.controller,
                 focusNode: _focusNode,
                 onChanged: widget.onChanged,
@@ -126,7 +138,21 @@ class _UuTextFieldState extends State<UuTextField> {
                 maxLength: widget.maxLength,
                 maxLines: 1,
                 textAlignVertical: TextAlignVertical.center,
-                style: TextStyle(fontSize: widget.fontSize, color: p.textPrimary),
+                // 行高钉死成 1.0：
+                //
+                // 默认行高是 fontSize × 字体行高系数（雅黑约 1.32），多出来的
+                // 空间按字体 metrics 分配，中文的 ascent 远大于 descent，
+                // 于是字形中心比行盒中心低 3-5px。固定高度的框里看起来就是
+                // 「placeholder 没垂直居中」。
+                //
+                // height: 1.0 会把 ascent/descent 等比缩放到总和 = fontSize，
+                // 此时字形中心正好落在行盒正中（0.88 - 0.38 = 0.5），
+                // isCollapsed 再把行盒高度直接作为输入区高度，居中即成立。
+                style: TextStyle(
+                  fontSize: widget.fontSize,
+                  height: 1.0,
+                  color: p.textPrimary,
+                ),
                 cursorColor: p.brand,
                 cursorWidth: 1.4,
                 decoration: InputDecoration(
@@ -137,6 +163,7 @@ class _UuTextFieldState extends State<UuTextField> {
                   hintText: widget.hintText,
                   hintStyle: TextStyle(
                     fontSize: widget.fontSize,
+                    height: 1.0,
                     color: p.textPlaceholder,
                   ),
                   // 四种状态全部置空：边框由外层 Container 负责，
@@ -150,6 +177,7 @@ class _UuTextFieldState extends State<UuTextField> {
                   contentPadding: EdgeInsets.zero,
                 ),
               ).workaroundFreezeLinuxMint(),
+              ),
             ),
             if (widget.suffix != null) ...[
               const SizedBox(width: 6),
