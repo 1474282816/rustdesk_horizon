@@ -181,6 +181,13 @@ void showServerSettingsWithValue(
   ];
 
   dialogManager.show((setState, close, context) {
+    // API 服务器允许只填域名，保存时补全 https://
+    String normalizeApiServer(String v) {
+      if (v.isEmpty) return v;
+      if (v.startsWith('http://') || v.startsWith('https://')) return v;
+      return 'https://$v';
+    }
+
     Future<bool> submit() async {
       setState(() {
         isInProgress = true;
@@ -191,7 +198,7 @@ void showServerSettingsWithValue(
           ServerConfig(
               idServer: idCtrl.text.trim(),
               relayServer: relayCtrl.text.trim(),
-              apiServer: apiCtrl.text.trim(),
+              apiServer: normalizeApiServer(apiCtrl.text.trim()),
               key: keyCtrl.text.trim()));
       setState(() {
         isInProgress = false;
@@ -201,7 +208,9 @@ void showServerSettingsWithValue(
 
     Widget buildField(
         String label, TextEditingController controller, String errorMsg,
-        {String? Function(String?)? validator, bool autofocus = false}) {
+        {String? Function(String?)? validator,
+        bool autofocus = false,
+        String? prefixText}) {
       if (isDesktop || isWeb) {
         return Row(
           children: [
@@ -215,6 +224,11 @@ void showServerSettingsWithValue(
                 controller: controller,
                 decoration: InputDecoration(
                   errorText: errorMsg.isEmpty ? null : errorMsg,
+                  prefixText: prefixText,
+                  prefixStyle: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(context).hintColor,
+                  ),
                   contentPadding:
                       EdgeInsets.symmetric(horizontal: 8, vertical: 12),
                 ),
@@ -231,6 +245,7 @@ void showServerSettingsWithValue(
         decoration: InputDecoration(
           labelText: label,
           errorText: errorMsg.isEmpty ? null : errorMsg,
+          prefixText: prefixText,
         ),
         validator: validator,
       ).workaroundFreezeLinuxMint();
@@ -257,18 +272,30 @@ void showServerSettingsWithValue(
                         relayServerMsg.value),
                     SizedBox(height: 8),
                   ],
-                  buildField(
-                    translate('API Server'),
-                    apiCtrl,
-                    apiServerMsg.value,
-                    validator: (v) {
-                      if (v != null && v.isNotEmpty) {
-                        if (!(v.startsWith('http://') ||
-                            v.startsWith("https://"))) {
-                          return translate("invalid_http");
-                        }
-                      }
-                      return null;
+                  // 有协议头时不显示前缀，避免出现 "https://https://..."
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: apiCtrl,
+                    builder: (_, value, __) {
+                      final text = value.text;
+                      final hasScheme = text.startsWith('http://') ||
+                          text.startsWith('https://');
+                      return buildField(
+                        translate('API Server'),
+                        apiCtrl,
+                        apiServerMsg.value,
+                        prefixText: hasScheme ? null : 'https://',
+                        validator: (v) {
+                          if (v == null || v.isEmpty) return null;
+                          if (v.startsWith('http://') ||
+                              v.startsWith('https://')) {
+                            return null;
+                          }
+                          if (v.contains(RegExp(r'\s'))) {
+                            return translate("invalid_http");
+                          }
+                          return null;
+                        },
+                      );
                     },
                   ),
                   SizedBox(height: 8),

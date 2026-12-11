@@ -1206,6 +1206,12 @@ fn get_api_server_(api: String, custom: String) -> String {
         }
     }
     if !api.is_empty() {
+        // 用户可能只填了域名（例如 rustdesk-api.example.com），
+        // 这里补全 https://，避免请求库拿到非法 URL。
+        // 其它入口（扫码导入、配置文件）也走这里，一并兜底。
+        if !api.starts_with("http://") && !api.starts_with("https://") {
+            return format!("https://{}", api);
+        }
         return api.to_owned();
     }
     let s0 = get_custom_rendezvous_server(custom);
