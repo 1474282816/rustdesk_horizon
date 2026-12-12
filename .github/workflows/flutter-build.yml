@@ -18,10 +18,10 @@ on:
         type: string
         default: ""
       # 逗号分隔的构建平台：windows / linux / android / ios / macos / web，all 表示全部。
-      # 本项目实际发布的是 Windows 安装包，默认只构建 Windows，避免无关平台失败拖慢发布。
+      # 默认构建全部平台；需要单独验证某个平台时再传具体列表。
       platforms:
         type: string
-        default: "windows"
+        default: "all"
 
 # NOTE: F-Droid builder script 'flutter/build_fdroid.sh' reads environment
 # variables from this workflow!
@@ -616,6 +616,14 @@ jobs:
           name: liblibrustdesk.a
           path: target/aarch64-apple-ios/release/liblibrustdesk.a
 
+      # CocoaPods 1.17 在 trunk 源不存在时会用 git clone 去拉 CDN，必然失败。
+      # 先把 trunk 作为 CDN 源建好，pod install 就不会再走 git。
+      - name: Fix CocoaPods CDN source
+        shell: bash
+        run: |
+          rm -rf "$HOME/.cocoapods/repos/trunk"
+          pod repo add-cdn trunk https://cdn.cocoapods.org/ || pod setup
+
       - name: Build fulldesk
         shell: bash
         run: |
@@ -806,6 +814,13 @@ jobs:
           rustup default
           cargo -V
           rustc -V
+
+      # 同 iOS：先建好 CDN 类型的 trunk 源，避免 CocoaPods 1.17 用 git clone。
+      - name: Fix CocoaPods CDN source
+        shell: bash
+        run: |
+          rm -rf "$HOME/.cocoapods/repos/trunk"
+          pod repo add-cdn trunk https://cdn.cocoapods.org/ || pod setup
 
       - name: Build fulldesk
         run: |
