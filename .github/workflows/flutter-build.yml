@@ -674,7 +674,8 @@ jobs:
           # Intel Mac users can use the aarch64 build via Rosetta 2
           - {
               target: aarch64-apple-darwin,
-              os: macos-14,
+              # macos-14 在当前账号下会被瞬间取消（没有可用 runner），改用 macos-latest（同样是 arm64）
+              os: macos-latest,
               # extra-build-args: "--disable-flutter-texture-render", # disable this for mac, because we see a lot of users reporting flickering both on arm and x64, and we can not confirm if texture rendering has better performance if htere is no vram, https://github.com/rustdesk/rustdesk/issues/6296
               extra-build-args: "--screencapturekit",
               arch: aarch64,
@@ -1706,6 +1707,8 @@ jobs:
       - name: Patch archlinux PKGBUILD
         if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
         run: |
+          # PKGBUILD 里的 pkgver 写死 1.0.0，跟 tag 不同步会找不到 .zst
+          sed -i "s/^pkgver=.*/pkgver=${VERSION}/" res/PKGBUILD
           sed -i "s/x86_64/${{ matrix.job.arch }}/g" res/PKGBUILD
           if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
             sed -i "s/x86_64/aarch64/g" ./res/PKGBUILD
@@ -1717,11 +1720,7 @@ jobs:
         with:
           packages:
           scripts: |
-            cd res
-            # PKGBUILD 里的 pkgver 是写死的 1.0.0，跟 tag 不同步会导致
-            # 后面按 $VERSION 找不到 .zst 文件，这里先改成当前版本号。
-            sed -i "s/^pkgver=.*/pkgver=${VERSION}/" PKGBUILD
-            HBB=`pwd`/.. FLUTTER=1 makepkg -f --nodeps
+            cd res && HBB=`pwd`/.. FLUTTER=1 makepkg -f --nodeps
 
       - name: Rename archlinux package
         if: matrix.job.arch == 'x86_64' && env.UPLOAD_ARTIFACT == 'true'
