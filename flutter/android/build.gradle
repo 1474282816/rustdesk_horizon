@@ -1,5 +1,8 @@
 allprojects {
     repositories {
+        // 国内镜像优先：CI 上 Maven Central 偶尔返回 429，导致 Android x86_64 构建失败
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
         google()
         mavenCentral()
         maven { url 'https://jitpack.io' }
