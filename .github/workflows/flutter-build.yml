@@ -2002,6 +2002,9 @@ jobs:
           sudo apt-get install -y libarchive-tools libfuse2
           # set-up appimage-builder
           # https://github.com/AppImage/AppImageKit/issues/1395
+          # Ubuntu 22.04 自带的 setuptools 太旧，新版 setuptools_scm 会报
+          # AttributeError: ignore_egg_info_in_manifest，先升级构建工具。
+          sudo pip3 install -U pip setuptools wheel
           sudo pip3 install git+https://github.com/rustdesk-org/appimage-builder.git
           # run appimage-builder
           pushd appimage
