@@ -14,6 +14,11 @@ on:
         type: boolean
         required: false
         default: false
+      platforms:
+        description: '平台列表：windows,linux,android,ios,macos 或 all'
+        type: string
+        required: false
+        default: 'all'
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -49,5 +54,6 @@ jobs:
       upload-artifact: true
       upload-tag: ${{ needs.prepare.outputs.tag }}
       asset-version: ${{ needs.prepare.outputs.version }}
+      platforms: ${{ inputs.platforms || 'all' }}
       # tag 推送时默认真发布；手动触发时默认只出包
       publish-release: ${{ github.event_name == 'push' && true || inputs.publish-release }}
