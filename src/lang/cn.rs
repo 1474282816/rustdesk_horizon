@@ -813,5 +813,15 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("keep-awake-during-outgoing-sessions-label", "主控时保持屏幕常亮"),
         ("keep-awake-during-incoming-sessions-label", "被控时保持屏幕常亮"),
         ("Continue with {}", "使用 {} 登录"),
+        ("Assist", "协助"),
+        ("Messages", "消息"),
+        ("Devices", "设备"),
+        ("Remote assistance", "远程协助"),
+        ("Enter the device ID to start a remote session", "输入对方设备 ID，开始远程控制"),
+        ("Remote anywhere", "随时随地，远程协助"),
+        ("Low latency · Encrypted · Cross-platform", "低延迟 · 加密传输 · 跨平台"),
+        ("Device ID", "设备 ID"),
+        ("Enter device ID", "输入设备 ID"),
+        ("Recent connections", "最近连接"),
     ].iter().cloned().collect();
 }

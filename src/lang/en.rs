@@ -321,5 +321,15 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("keep-awake-during-incoming-sessions-label", "Keep screen awake during incoming sessions"),
         ("Auto virtual display on connect", "Auto virtual display on connect"),
         ("Scale native", "Native Scale"),
+        ("Assist", "Assist"),
+        ("Messages", "Messages"),
+        ("Devices", "Devices"),
+        ("Remote assistance", "Remote assistance"),
+        ("Enter the device ID to start a remote session", "Enter the device ID to start a remote session"),
+        ("Remote anywhere", "Remote anywhere"),
+        ("Low latency · Encrypted · Cross-platform", "Low latency · Encrypted · Cross-platform"),
+        ("Device ID", "Device ID"),
+        ("Enter device ID", "Enter device ID"),
+        ("Recent connections", "Recent connections"),
     ].iter().cloned().collect();
 }
