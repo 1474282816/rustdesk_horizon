@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_mobile.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
@@ -355,6 +356,11 @@ hideCmWindow({bool isStartup = false}) async {
   }
 }
 
+ThemeData _themedApp(ThemeData base, {required bool dark}) =>
+    isDesktop || isWeb
+        ? UuTheme.applyTo(base, dark: dark)
+        : UuMobileTheme.applyTo(base, dark: dark);
+
 void _runApp(
   String title,
   Widget home,
@@ -366,8 +372,8 @@ void _runApp(
       navigatorKey: globalKey,
       debugShowCheckedModeBanner: false,
       title: title,
-      theme: UuTheme.applyTo(MyTheme.lightTheme),
-      darkTheme: UuTheme.applyTo(MyTheme.darkTheme, dark: true),
+      theme: _themedApp(MyTheme.lightTheme, dark: false),
+      darkTheme: _themedApp(MyTheme.darkTheme, dark: true),
       themeMode: themeMode,
       home: home,
       localizationsDelegates: const [
@@ -503,8 +509,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           title: isWeb
               ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
               : bind.mainGetAppNameSync(),
-          theme: UuTheme.applyTo(MyTheme.lightTheme),
-          darkTheme: UuTheme.applyTo(MyTheme.darkTheme, dark: true),
+          theme: _themedApp(MyTheme.lightTheme, dark: false),
+          darkTheme: _themedApp(MyTheme.darkTheme, dark: true),
           themeMode: MyTheme.currentThemeMode(),
           home: isDesktop
               ? const DesktopTabPage()
