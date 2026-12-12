@@ -1993,6 +1993,13 @@ jobs:
         run: |
           mv fulldesk-${{ env.VERSION }}-${{ matrix.job.arch }}.deb appimage/rustdesk.deb
 
+      # 配方里 version 写死 1.0.0，appimage-builder 会产出 rustdesk-1.0.0-*.AppImage，
+      # 跟发布时按 $VERSION 找文件对不上，这里先改成当前版本。
+      - name: Patch AppImage recipe version
+        shell: bash
+        run: |
+          sed -i "s/^    version: .*/    version: ${VERSION}/" appimage/AppImageBuilder-${{ matrix.job.arch }}.yml
+
       - name: Build appimage package
         shell: bash
         run: |
