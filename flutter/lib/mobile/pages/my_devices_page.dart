@@ -4,7 +4,7 @@ import 'package:flutter_hbb/common/widgets/address_book.dart';
 import 'package:flutter_hbb/mobile/pages/home_page.dart';
 import 'package:flutter_hbb/mobile/widgets/uu_mobile.dart';
 
-class MyDevicesPage extends StatelessWidget implements PageShape {
+class MyDevicesPage extends StatefulWidget implements PageShape {
   const MyDevicesPage({super.key});
 
   @override
@@ -15,6 +15,26 @@ class MyDevicesPage extends StatelessWidget implements PageShape {
 
   @override
   List<Widget> get appBarActions => const [];
+
+  @override
+  State<MyDevicesPage> createState() => _MyDevicesPageState();
+}
+
+class _MyDevicesPageState extends State<MyDevicesPage> {
+  late final bool _previousHideTags;
+
+  @override
+  void initState() {
+    super.initState();
+    _previousHideTags = hideAbTagsPanel.value;
+    hideAbTagsPanel.value = true;
+  }
+
+  @override
+  void dispose() {
+    hideAbTagsPanel.value = _previousHideTags;
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
