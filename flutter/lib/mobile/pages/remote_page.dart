@@ -539,10 +539,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final showActionButton = keyboardIsVisible ||
         (!_showBar && !_showGestureHelp && _showFloatingButton);
 
-    return WillPopScope(
-      onWillPop: () async {
-        clientClose(sessionId, gFFI);
-        return false;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) {
+          clientClose(sessionId, gFFI);
+        }
       },
       child: MediaQuery(
         // Remove all system padding (cutout/notch, status bar) so the remote
