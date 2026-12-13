@@ -702,32 +702,15 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final disabledSettings = bind.isDisableSettings();
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
-    final settings = SettingsList(
+    final settings = Obx(() {
+      final loggedIn = gFFI.userModel.userName.value.isNotEmpty;
+      return SettingsList(
       platform: DevicePlatform.android,
       lightTheme: _uuSettingsThemeData(context),
       darkTheme: _uuSettingsThemeData(context),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16),
       sections: [
         customClientSection,
-        if (!bind.isDisableAccount())
-          SettingsSection(
-            title: Text(translate('Account')),
-            tiles: [
-              SettingsTile(
-                title: Obx(() => Text(gFFI.userModel.userName.value.isEmpty
-                    ? translate('Login')
-                    : '${translate('Logout')} (${gFFI.userModel.userName.value})')),
-                leading: Icon(Icons.person),
-                onPressed: (context) {
-                  if (gFFI.userModel.userName.value.isEmpty) {
-                    loginDialog();
-                  } else {
-                    logOutConfirmDialog();
-                  }
-                },
-              ),
-            ],
-          ),
         SettingsSection(title: Text(translate("Settings")), tiles: [
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
@@ -1007,8 +990,37 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             )
           ],
         ),
+        // 退出登录：最底部的红色按钮（顶部头像区只负责登录）
+        if (!bind.isDisableAccount() && loggedIn)
+          CustomSettingsSection(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+              child: SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    backgroundColor: UuMobileColors.danger,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed: () => logOutConfirmDialog(),
+                  child: Text(
+                    uuT('Log out', '退出登录'),
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
       ],
-    );
+      );
+    });
     if (isAndroid) {
       return Column(
         children: [
@@ -1046,62 +1058,71 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   Widget _buildUuProfileHeader(BuildContext context) {
     return Row(
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(32),
-          onTap: () {
-            if (gFFI.userModel.userName.value.isEmpty) {
-              loginDialog();
-            } else {
-              logOutConfirmDialog();
-            }
-          },
-          child: Container(
-            width: 64,
-            height: 64,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              color: UuMobileColors.primary,
-            ),
-            child: const Icon(Icons.person_rounded,
-                color: Colors.white, size: 38),
-          ),
-        ),
-        const SizedBox(width: 14),
         Expanded(
-          child: Obx(() => Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          // 头像 + 名称 + ID 整块就是账户入口：未登录时点它登录，登出在最底部
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              if (gFFI.userModel.userName.value.isEmpty) {
+                loginDialog();
+              }
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
                 children: [
-                  Text(
-                    gFFI.userModel.userName.value.isEmpty
-                        ? uuT('Not signed in', '未登录')
-                        : gFFI.userModel.userName.value,
-                    style: TextStyle(
-                      color: UuMobileColors.text(context),
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
+                  Container(
+                    width: 64,
+                    height: 64,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: UuMobileColors.primary,
                     ),
+                    child: const Icon(Icons.person_rounded,
+                        color: Colors.white, size: 38),
                   ),
-                  const SizedBox(height: 2),
-                  FutureBuilder<String>(
-                    future: bind.mainGetMyId(),
-                    builder: (context, snapshot) {
-                      final id = snapshot.data ?? '';
-                      return Text(
-                        id.isEmpty
-                            ? uuT('Account and devices', '账号与设备')
-                            : 'ID: $id',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: UuMobileColors.textSecondary(context),
-                          fontSize: 12,
-                        ),
-                      );
-                    },
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Obx(() => Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              gFFI.userModel.userName.value.isEmpty
+                                  ? uuT('Not signed in', '未登录')
+                                  : gFFI.userModel.userName.value,
+                              style: TextStyle(
+                                color: UuMobileColors.text(context),
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            FutureBuilder<String>(
+                              future: bind.mainGetMyId(),
+                              builder: (context, snapshot) {
+                                final id = snapshot.data ?? '';
+                                return Text(
+                                  id.isEmpty
+                                      ? uuT('Account and devices', '账号与设备')
+                                      : 'ID: $id',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: UuMobileColors.textSecondary(context),
+                                    fontSize: 12,
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        )),
                   ),
                 ],
-              )),
+              ),
+            ),
+          ),
         ),
+        const SizedBox(width: 8),
         ScanButton(),
       ],
     );
