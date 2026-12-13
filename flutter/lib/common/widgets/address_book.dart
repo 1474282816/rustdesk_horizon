@@ -26,7 +26,10 @@ final hideAbTagsPanel = false.obs;
 
 class AddressBook extends StatefulWidget {
   final EdgeInsets? menuPadding;
-  const AddressBook({Key? key, this.menuPadding}) : super(key: key);
+  /// 手机端「我的设备」按在线/离线分组显示
+  final bool groupByOnline;
+  const AddressBook({Key? key, this.menuPadding, this.groupByOnline = false})
+      : super(key: key);
 
   @override
   State<StatefulWidget> createState() {
@@ -361,6 +364,7 @@ class _AddressBookState extends State<AddressBook> {
           alignment: Alignment.topLeft,
           child: AddressBookPeersView(
             menuPadding: widget.menuPadding,
+            groupByOnline: widget.groupByOnline,
           )),
     );
   }

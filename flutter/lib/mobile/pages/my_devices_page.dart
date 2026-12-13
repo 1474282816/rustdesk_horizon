@@ -46,7 +46,7 @@ class _MyDevicesPageState extends State<MyDevicesPage> {
           Expanded(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: AddressBook(menuPadding: null),
+              child: AddressBook(menuPadding: null, groupByOnline: true),
             ),
           ),
         ],

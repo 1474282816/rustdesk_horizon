@@ -16,6 +16,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../common.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
+import '../../desktop/widgets/uu/uu_i18n.dart';
 import '../../mobile/widgets/uu_mobile.dart';
 import 'peer_card.dart';
 
@@ -73,12 +74,14 @@ class _PeersView extends StatefulWidget {
   final PeerFilter? peerFilter;
   final PeerCardBuilder peerCardBuilder;
   final PeerTabIndex peerTabIndex;
+  final bool groupByOnline;
 
   const _PeersView(
       {required this.peers,
       required this.peerCardBuilder,
       required this.peerTabIndex,
       this.peerFilter,
+      this.groupByOnline = false,
       Key? key})
       : super(key: key);
 
@@ -281,13 +284,16 @@ class _PeersViewState extends State<_PeersView>
             // Continious rebuilds of `ListView.builder` will cause memory leak.
             // Simple demo can reproduce this issue.
             final Widget child = Obx(() => stateGlobal.isPortrait.isTrue
-                ? ListView.builder(
-                    itemCount: peers.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      return buildOnePeer(peers[index], true).marginOnly(
-                          top: index == 0 ? 0 : space / 2, bottom: space / 2);
-                    },
-                  )
+                ? (widget.groupByOnline
+                    ? _buildGroupedPeers(peers, buildOnePeer, space)
+                    : ListView.builder(
+                        itemCount: peers.length,
+                        itemBuilder: (BuildContext context, int index) {
+                          return buildOnePeer(peers[index], true).marginOnly(
+                              top: index == 0 ? 0 : space / 2,
+                              bottom: space / 2);
+                        },
+                      ))
                 : peerCardUiType.value == PeerUiType.list
                     ? ListView.builder(
                         controller: _scrollController,
@@ -325,6 +331,70 @@ class _PeersViewState extends State<_PeersView>
     }, obslist);
 
     return body;
+  }
+
+  /// 手机端按在线状态分组：在线设备 / 离线设备
+  Widget _buildGroupedPeers(
+      List<Peer> peers,
+      Widget Function(Peer peer, bool isPortrait) buildOnePeer,
+      double space) {
+    final online = peers.where((p) => p.online).toList();
+    final offline = peers.where((p) => !p.online).toList();
+    final items = <Widget>[];
+    if (online.isNotEmpty) {
+      items.add(_groupHeader(
+          uuT('Online devices', '在线设备'), online.length, true,
+          first: true));
+      items.addAll(online
+          .map((p) => buildOnePeer(p, true).marginOnly(top: 4, bottom: space / 2)));
+    }
+    if (offline.isNotEmpty) {
+      items.add(_groupHeader(
+          uuT('Offline devices', '离线设备'), offline.length, false,
+          first: online.isEmpty));
+      items.addAll(offline
+          .map((p) => buildOnePeer(p, true).marginOnly(top: 4, bottom: space / 2)));
+    }
+    return ListView.builder(
+      itemCount: items.length,
+      itemBuilder: (context, index) => items[index],
+    );
+  }
+
+  Widget _groupHeader(String title, int count, bool isOnline,
+      {bool first = false}) {
+    final dotColor = isOnline
+        ? UuMobileColors.success
+        : UuMobileColors.textMuted(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(4, first ? 2 : 18, 4, 8),
+      child: Row(
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: dotColor),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: UuMobileColors.textSecondary(context),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '$count',
+            style: TextStyle(
+              fontSize: 12,
+              color: UuMobileColors.textMuted(context),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   var _queryInterval = const Duration(seconds: 20);
@@ -431,12 +501,14 @@ abstract class BasePeersView extends StatelessWidget {
   final PeerTabIndex peerTabIndex;
   final PeerFilter? peerFilter;
   final PeerCardBuilder peerCardBuilder;
+  final bool groupByOnline;
 
   const BasePeersView({
     Key? key,
     required this.peerTabIndex,
     this.peerFilter,
     required this.peerCardBuilder,
+    this.groupByOnline = false,
   }) : super(key: key);
 
   @override
@@ -463,7 +535,8 @@ abstract class BasePeersView extends StatelessWidget {
         peers: peers,
         peerFilter: peerFilter,
         peerCardBuilder: peerCardBuilder,
-        peerTabIndex: peerTabIndex);
+        peerTabIndex: peerTabIndex,
+        groupByOnline: groupByOnline);
   }
 }
 
@@ -530,10 +603,14 @@ class DiscoveredPeersView extends BasePeersView {
 
 class AddressBookPeersView extends BasePeersView {
   AddressBookPeersView(
-      {Key? key, EdgeInsets? menuPadding, ScrollController? scrollController})
+      {Key? key,
+      EdgeInsets? menuPadding,
+      ScrollController? scrollController,
+      bool groupByOnline = false})
       : super(
           key: key,
           peerTabIndex: PeerTabIndex.ab,
+          groupByOnline: groupByOnline,
           peerFilter: (Peer peer) =>
               _hitTag(gFFI.abModel.selectedTags, peer.tags),
           peerCardBuilder: (Peer peer) => AddressBookPeerCard(
