@@ -175,6 +175,13 @@ class _PeerCardState extends State<_PeerCard>
                     ],
                   ),
                 ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: translate('Rename'),
+                  onPressed: () => _renamePeer(peer),
+                  icon: Icon(Icons.edit_outlined,
+                      size: 18, color: UuMobileColors.textMuted(context)),
+                ),
                 Icon(Icons.chevron_right_rounded,
                     color: UuMobileColors.textMuted(context), size: 22),
               ],
@@ -225,6 +232,26 @@ class _PeerCardState extends State<_PeerCard>
           child: Obx(() => peerCardUiType.value == PeerUiType.grid
               ? _buildPeerCard(context, peer, deco)
               : _buildPeerTile(context, peer, deco))),
+    );
+  }
+
+  Future<void> _renamePeer(Peer peer) async {
+    final stored =
+        await bind.mainGetPeerOption(id: peer.id, key: 'alias');
+    final oldName = stored.isNotEmpty
+        ? stored
+        : (peer.alias.isNotEmpty ? peer.alias : formatID(peer.id));
+    renameDialog(
+      oldName: oldName,
+      onSubmit: (String newName) async {
+        if (newName == oldName) return;
+        if (widget.tab == PeerTabIndex.ab) {
+          await gFFI.abModel.changeAlias(id: peer.id, alias: newName);
+        }
+        await bind.mainSetPeerAlias(id: peer.id, alias: newName);
+        peer.alias = newName;
+        if (mounted) setState(() {});
+      },
     );
   }
 
