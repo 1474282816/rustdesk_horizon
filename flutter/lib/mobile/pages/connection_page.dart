@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
-import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -14,7 +13,6 @@ import '../../common.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../desktop/widgets/uu/uu_i18n.dart';
-import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import 'home_page.dart';
@@ -84,125 +82,21 @@ class _ConnectionPageState extends State<ConnectionPage> {
     Provider.of<FfiModel>(context);
     return Container(
       color: UuMobileColors.bg(context),
-      child: CustomScrollView(
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-            sliver: SliverList(
-              delegate: SliverChildListDelegate([
-                _buildHeader(context),
-                if (!bind.isCustomClient() && !isIOS) ...[
-                  const SizedBox(height: 12),
-                  Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
-                ],
-                const SizedBox(height: 16),
-                _buildRemoteIDTextField(),
-                const SizedBox(height: 24),
-                UuSectionTitle(
-                  uuT('Recent connections', '最近连接'),
-                ),
-                const SizedBox(height: 4),
-              ]),
-            ),
-          ),
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            sliver: SliverFillRemaining(
-              hasScrollBody: true,
-              child: PeerTabPage(),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHeader(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    uuT('Remote assistance', '远程协助'),
-                    style: TextStyle(
-                      color: UuMobileColors.text(context),
-                      fontSize: 24,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    uuT('Enter the device ID to start a remote session',
-                        '输入对方设备 ID，开始远程控制'),
-                    style: TextStyle(
-                      color: UuMobileColors.textSecondary(context),
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: UuMobileColors.primaryTint,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: const Icon(Icons.desktop_windows_rounded,
-                  color: UuMobileColors.primary, size: 26),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Container(
-          height: 88,
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF1E4FD8), UuMobileColors.primary],
-            ),
-          ),
-          child: Row(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            padding: const EdgeInsets.all(20),
             children: [
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      uuT('Remote anywhere', '随时随地，远程协助'),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      uuT('Low latency · Encrypted · Cross-platform',
-                          '低延迟 · 加密传输 · 跨平台'),
-                      style: TextStyle(
-                        color: Colors.white.withOpacity(0.78),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(Icons.devices_rounded,
-                  color: Colors.white.withOpacity(0.9), size: 42),
+              if (!bind.isCustomClient() && !isIOS) ...[
+                Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
+                const SizedBox(height: 12),
+              ],
+              _buildRemoteIDTextField(),
             ],
           ),
         ),
-      ],
+      ),
     );
   }
 
@@ -210,6 +104,11 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Connects to the selected peer.
   void onConnect() {
     var id = _idController.id;
+    if (id.trim().isEmpty) {
+      showToast(translate('Please enter the remote ID'));
+      _idFocusNode.requestFocus();
+      return;
+    }
     connect(context, id);
   }
 
@@ -275,7 +174,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField() {
     final w = SizedBox(
-      height: 60,
+      height: 52,
       child: Padding(
         padding: EdgeInsets.zero,
         child: Ink(
@@ -359,7 +258,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                           color: UuMobileColors.text(context),
                         ),
                         decoration: InputDecoration(
-                          hintText: uuT('Enter device ID', '输入设备 ID'),
+                          hintText: uuT('Please enter device ID', '请输入设备 ID'),
                           isDense: true,
                           contentPadding: EdgeInsets.zero,
                           border: InputBorder.none,
@@ -455,40 +354,142 @@ class _ConnectionPageState extends State<ConnectionPage> {
     return Align(
       alignment: Alignment.topCenter,
       child: Container(
-        constraints: kMobilePageConstraints,
-        child: UuMobileCard(
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: UuMobileColors.surface(context),
+            borderRadius: BorderRadius.circular(16),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                uuT('Remote partner device', '远控伙伴设备'),
+                style: TextStyle(
+                  color: UuMobileColors.text(context),
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                uuT(
+                    'Start remote control with the partner device ID and verification code',
+                    '通过其他设备的【设备 ID】及【设备验证码】启动远程控制'),
+                style: TextStyle(
+                  color: UuMobileColors.textSecondary(context),
+                  fontSize: 14,
+                  height: 1.5,
+                ),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                uuT('Partner device ID', '伙伴的设备 ID'),
+                style: TextStyle(
+                  color: UuMobileColors.text(context),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                height: 52,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: UuMobileColors.surface2(context),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: w,
+              ),
+              const SizedBox(height: 16),
+              Obx(() => UuPrimaryButton(
+                    label: uuT('Start remote control', '开始远控'),
+                    onPressed: onConnect,
+                    height: 52,
+                    radius: 10,
+                    muted: _idEmpty.value,
+                  )),
+              const SizedBox(height: 12),
               Row(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.badge_outlined,
-                      color: UuMobileColors.primary, size: 18),
-                  const SizedBox(width: 6),
-                  Text(
-                    uuT('Device ID', '设备 ID'),
-                    style: TextStyle(
-                      color: UuMobileColors.textSecondary(context),
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  TextButton(
+                    onPressed: () => _showPeersSheet(
+                        0, uuT('Recent connections', '最近连接')),
+                    child: Text(uuT('Recent connections', '最近连接')),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 14,
+                    color: UuMobileColors.border(context),
+                  ),
+                  TextButton(
+                    onPressed: () =>
+                        _showPeersSheet(1, uuT('Favorite devices', '收藏设备')),
+                    child: Text(uuT('Favorite devices', '收藏设备')),
                   ),
                 ],
               ),
-              if (isWebDesktop)
-                getConnectionPageTitle(context, true)
-                    .marginOnly(bottom: 8, top: 8),
-              w,
-              const SizedBox(height: 8),
-              Obx(() => UuPrimaryButton(
-                    label: uuT('Connect', '连接'),
-                    icon: Icons.arrow_forward_rounded,
-                    onPressed: _idEmpty.value ? null : onConnect,
-                  )),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  void _showPeersSheet(int tab, String title) {
+    gFFI.peerTabModel.setCurrentTab(tab);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        return Container(
+          height: MediaQuery.of(sheetContext).size.height * 0.75,
+          decoration: BoxDecoration(
+            color: UuMobileColors.surface(sheetContext),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(top: 8, bottom: 8),
+                  decoration: BoxDecoration(
+                    color: UuMobileColors.border(sheetContext),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 12, 6),
+                  child: Row(
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          color: UuMobileColors.text(sheetContext),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        icon: Icon(Icons.close_rounded,
+                            color: UuMobileColors.textMuted(sheetContext)),
+                      ),
+                    ],
+                  ),
+                ),
+                const Expanded(child: PeerTabPage()),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 

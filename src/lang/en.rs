@@ -337,5 +337,14 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote controls", "Remote controls"),
         ("Direct", "Direct"),
         ("Relay", "Relay"),
+        ("My devices", "My devices"),
+        ("Controllable devices", "Controllable devices"),
+        ("All devices", "All devices"),
+        ("Remote partner device", "Remote partner device"),
+        ("Start remote control with the partner device ID and verification code", "Start remote control with the partner device ID and verification code"),
+        ("Partner device ID", "Partner device ID"),
+        ("Start remote control", "Start remote control"),
+        ("Favorite devices", "Favorite devices"),
+        ("Please enter device ID", "Please enter device ID"),
     ].iter().cloned().collect();
 }

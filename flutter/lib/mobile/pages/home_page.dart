@@ -10,6 +10,7 @@ import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
 import '../widgets/uu_mobile.dart';
 import 'connection_page.dart';
+import 'my_devices_page.dart';
 
 abstract class PageShape extends Widget {
   final String title = "";
@@ -49,30 +50,32 @@ class HomePageState extends State<HomePage> {
 
   void initPages() {
     _pages.clear();
+    _pages.add(const MyDevicesPage());
     if (!bind.isIncomingOnly()) {
       _pages.add(ConnectionPage(
         appBarActions: [],
       ));
     }
-    if (isAndroid && !bind.isOutgoingOnly()) {
-      _chatPageTabIndex = _pages.length;
-      _pages.addAll([ChatPage(type: ChatPageType.mobileMain), ServerPage()]);
-    }
     _pages.add(SettingsPage());
   }
 
   String _uuTitle(PageShape page) {
-    if (page is ConnectionPage) return uuT('Assist', '协助');
-    if (page is ChatPage) return uuT('Messages', '消息');
-    if (page is ServerPage) return uuT('Devices', '设备');
+    if (page is MyDevicesPage) return uuT('Controllable devices', '可控设备');
+    if (page is ConnectionPage) return uuT('Remote assistance', '远程协助');
+    if (page is SettingsPage) return uuT('Me', '我的');
+    return page.title;
+  }
+
+  String _uuNavLabel(PageShape page) {
+    if (page is MyDevicesPage) return uuT('My devices', '我的设备');
+    if (page is ConnectionPage) return uuT('Remote assistance', '远程协助');
     if (page is SettingsPage) return uuT('Me', '我的');
     return page.title;
   }
 
   IconData _uuIconData(PageShape page) {
-    if (page is ConnectionPage) return Icons.support_agent_rounded;
-    if (page is ChatPage) return Icons.chat_bubble_rounded;
-    if (page is ServerPage) return Icons.devices_rounded;
+    if (page is MyDevicesPage) return Icons.devices_rounded;
+    if (page is ConnectionPage) return Icons.screen_share_rounded;
     if (page is SettingsPage) return Icons.person_rounded;
     return Icons.circle_outlined;
   }
@@ -94,32 +97,52 @@ class HomePageState extends State<HomePage> {
         child: Scaffold(
           appBar: AppBar(
             centerTitle: false,
-            leadingWidth: 52,
-            leading: Padding(
-              padding: const EdgeInsets.only(left: 16, top: 10, bottom: 10),
-              child: Container(
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [
-                      UuMobileColors.primary,
-                      UuMobileColors.primaryDark
-                    ],
+            toolbarHeight: currentPage is SettingsPage ? 0 : 64,
+            titleSpacing: 20,
+            title: currentPage is SettingsPage
+                ? null
+                : Text(
+                    _uuTitle(currentPage),
+                    style: TextStyle(
+                      color: UuMobileColors.text(context),
+                      fontSize: 24,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                  borderRadius: BorderRadius.circular(10),
+            actions: [
+              if (currentPage is MyDevicesPage) ...[
+                IconButton(
+                  tooltip: translate('Messages'),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => Scaffold(
+                        appBar: AppBar(title: Text(translate('Messages'))),
+                        body: ChatPage(type: ChatPageType.mobileMain),
+                      ),
+                    ),
+                  ),
+                  icon: unreadTopRightBuilder(gFFI.chatModel.mobileUnreadSum,
+                      icon: const Icon(Icons.chat_bubble_outline_rounded)),
                 ),
-                child: const Icon(Icons.screen_share_rounded,
-                    color: Colors.white, size: 20),
-              ),
-            ),
-            title: Text(
-              _uuTitle(currentPage),
-              style: TextStyle(
-                color: UuMobileColors.text(context),
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            actions: currentPage.appBarActions,
+                if (!bind.isOutgoingOnly())
+                  IconButton(
+                    tooltip: translate('Share screen'),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => Scaffold(
+                          appBar:
+                              AppBar(title: Text(translate('Share screen'))),
+                          body: ServerPage(),
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.monitor_rounded),
+                  ),
+              ],
+              ...currentPage.appBarActions,
+            ],
           ),
           bottomNavigationBar: Container(
             decoration: BoxDecoration(
@@ -139,7 +162,7 @@ class HomePageState extends State<HomePage> {
                           icon: page is ChatPage
                               ? page.icon
                               : Icon(_uuIconData(page), size: 24),
-                          label: _uuTitle(page),
+                          label: _uuNavLabel(page),
                         ))
                     .toList(),
                 currentIndex: _selectedIndex,

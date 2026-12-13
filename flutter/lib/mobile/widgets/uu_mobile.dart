@@ -230,12 +230,16 @@ class UuPrimaryButton extends StatelessWidget {
     required this.onPressed,
     this.icon,
     this.height = 48,
+    this.radius,
+    this.muted = false,
   });
 
   final String label;
   final VoidCallback? onPressed;
   final IconData? icon;
   final double height;
+  final double? radius;
+  final bool muted;
 
   @override
   Widget build(BuildContext context) {
@@ -246,15 +250,17 @@ class UuPrimaryButton extends StatelessWidget {
       child: DecoratedBox(
         decoration: BoxDecoration(
           gradient: LinearGradient(
-            colors: enabled
-                ? const [
-                    UuMobileColors.primary,
-                    UuMobileColors.primaryDark
-                  ]
-                : const [Color(0xFF3A3F4B), Color(0xFF2A2E38)],
+            colors: muted
+                ? const [Color(0xFFB7CEF8), Color(0xFFB7CEF8)]
+                : enabled
+                    ? const [
+                        UuMobileColors.primary,
+                        UuMobileColors.primaryDark
+                      ]
+                    : const [Color(0xFF3A3F4B), Color(0xFF2A2E38)],
           ),
-          borderRadius: BorderRadius.circular(height / 2),
-          boxShadow: enabled
+          borderRadius: BorderRadius.circular(radius ?? height / 2),
+          boxShadow: enabled && !muted
               ? [
                   BoxShadow(
                     color: UuMobileColors.primary.withOpacity(0.24),
@@ -267,7 +273,7 @@ class UuPrimaryButton extends StatelessWidget {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            borderRadius: BorderRadius.circular(height / 2),
+            borderRadius: BorderRadius.circular(radius ?? height / 2),
             onTap: onPressed,
             child: Center(
               child: Row(
@@ -280,7 +286,7 @@ class UuPrimaryButton extends StatelessWidget {
                   Text(
                     label,
                     style: TextStyle(
-                      color: enabled ? Colors.white : const Color(0xFF8A8D91),
+                      color: Colors.white,
                       fontSize: 16,
                       fontWeight: FontWeight.w600,
                     ),

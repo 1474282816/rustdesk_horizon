@@ -829,5 +829,14 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote controls", "远程控制"),
         ("Direct", "直连"),
         ("Relay", "中继"),
+        ("My devices", "我的设备"),
+        ("Controllable devices", "可控设备"),
+        ("All devices", "全部设备"),
+        ("Remote partner device", "远控伙伴设备"),
+        ("Start remote control with the partner device ID and verification code", "通过其他设备的【设备 ID】及【设备验证码】启动远程控制"),
+        ("Partner device ID", "伙伴的设备 ID"),
+        ("Start remote control", "开始远控"),
+        ("Favorite devices", "收藏设备"),
+        ("Please enter device ID", "请输入设备 ID"),
     ].iter().cloned().collect();
 }

@@ -32,7 +32,7 @@ class SettingsPage extends StatefulWidget implements PageShape {
   final icon = Icon(Icons.settings);
 
   @override
-  final appBarActions = bind.isDisableSettings() ? [] : [ScanButton()];
+  final appBarActions = <Widget>[];
 
   @override
   State<SettingsPage> createState() => _SettingsState();
@@ -703,6 +703,10 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
     final settings = SettingsList(
+      platform: DevicePlatform.android,
+      lightTheme: _uuSettingsThemeData(context),
+      darkTheme: _uuSettingsThemeData(context),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
       sections: [
         customClientSection,
         if (!bind.isDisableAccount())
@@ -1036,77 +1040,80 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   }
 
   Widget _buildUuProfileHeader(BuildContext context) {
-    return UuMobileCard(
-      padding: const EdgeInsets.all(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () {
-          if (gFFI.userModel.userName.value.isEmpty) {
-            loginDialog();
-          } else {
-            logOutConfirmDialog();
-          }
-        },
-        child: Row(
-          children: [
-            Container(
-              width: 52,
-              height: 52,
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    UuMobileColors.primary,
-                    UuMobileColors.primaryDark
-                  ],
-                ),
-              ),
-              child: const Icon(Icons.person_rounded,
-                  color: Colors.white, size: 30),
+    return Row(
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(32),
+          onTap: () {
+            if (gFFI.userModel.userName.value.isEmpty) {
+              loginDialog();
+            } else {
+              logOutConfirmDialog();
+            }
+          },
+          child: Container(
+            width: 64,
+            height: 64,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              color: UuMobileColors.primary,
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Obx(() => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        gFFI.userModel.userName.value.isEmpty
-                            ? uuT('Not signed in', '未登录')
-                            : gFFI.userModel.userName.value,
-                        style: TextStyle(
-                          color: UuMobileColors.text(context),
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      FutureBuilder<String>(
-                        future: bind.mainGetMyId(),
-                        builder: (context, snapshot) {
-                          final id = snapshot.data ?? '';
-                          return Text(
-                            id.isEmpty
-                                ? uuT('Account and devices', '账号与设备')
-                                : 'ID: $id',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: UuMobileColors.textSecondary(context),
-                              fontSize: 12,
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-                  )),
-            ),
-            Icon(Icons.chevron_right_rounded,
-                color: UuMobileColors.textMuted(context)),
-          ],
+            child: const Icon(Icons.person_rounded,
+                color: Colors.white, size: 38),
+          ),
         ),
-      ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Obx(() => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    gFFI.userModel.userName.value.isEmpty
+                        ? uuT('Not signed in', '未登录')
+                        : gFFI.userModel.userName.value,
+                    style: TextStyle(
+                      color: UuMobileColors.text(context),
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  FutureBuilder<String>(
+                    future: bind.mainGetMyId(),
+                    builder: (context, snapshot) {
+                      final id = snapshot.data ?? '';
+                      return Text(
+                        id.isEmpty
+                            ? uuT('Account and devices', '账号与设备')
+                            : 'ID: $id',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: UuMobileColors.textSecondary(context),
+                          fontSize: 13,
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              )),
+        ),
+        ScanButton(),
+      ],
+    );
+  }
+
+  SettingsThemeData _uuSettingsThemeData(BuildContext context) {
+    return SettingsThemeData(
+      settingsListBackground: UuMobileColors.bg(context),
+      settingsSectionBackground: UuMobileColors.surface(context),
+      tileHighlightColor: UuMobileColors.primaryTint,
+      dividerColor: UuMobileColors.border(context),
+      titleTextColor: UuMobileColors.textSecondary(context),
+      settingsTileTextColor: UuMobileColors.text(context),
+      leadingIconsColor: UuMobileColors.primary,
+      trailingTextColor: UuMobileColors.textMuted(context),
+      tileDescriptionTextColor: UuMobileColors.textMuted(context),
     );
   }
 
