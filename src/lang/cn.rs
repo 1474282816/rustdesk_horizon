@@ -823,5 +823,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Device ID", "设备 ID"),
         ("Enter device ID", "输入设备 ID"),
         ("Recent connections", "最近连接"),
+        ("Not signed in", "未登录"),
+        ("Account and devices", "账号与设备"),
     ].iter().cloned().collect();
 }

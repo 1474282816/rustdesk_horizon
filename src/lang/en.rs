@@ -331,5 +331,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Device ID", "Device ID"),
         ("Enter device ID", "Enter device ID"),
         ("Recent connections", "Recent connections"),
+        ("Not signed in", "Not signed in"),
+        ("Account and devices", "Account and devices"),
     ].iter().cloned().collect();
 }
