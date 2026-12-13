@@ -537,7 +537,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
                       data: MediaQuery.of(context).copyWith(
                         textScaler: TextScaler.linear(1.0),
                       ),
-                      child: child ?? Container(),
+                      child: ColoredBox(
+                        color: Theme.of(context).canvasColor,
+                        child: child ?? Container(),
+                      ),
                     ),
                   )
               : (context, child) {

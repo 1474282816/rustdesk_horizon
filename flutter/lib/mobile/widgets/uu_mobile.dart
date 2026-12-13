@@ -115,7 +115,7 @@ class UuMobileTheme {
       ),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
-          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+          TargetPlatform.android: UuPredictiveBackPageTransitionsBuilder(),
           TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
         },
       ),
@@ -355,6 +355,128 @@ class UuSectionTitle extends StatelessWidget {
         const Spacer(),
         if (trailing != null) trailing!,
       ],
+    );
+  }
+}
+
+/// 安卓预测性返回转场（自实现）。
+///
+/// 手势进行中：本页缩小、右移、加圆角，下面直接露出上一页；
+/// 松手取消则回到原位，松手确认则整页继续右滑并消失。
+///
+/// 不用框架自带的 PredictiveBackPageTransitionsBuilder：
+/// 当前 Flutter 版本上它在本项目里会把本页整页画没，
+/// 只剩上一页 + 左边缘一点阴影（实测录屏确认）。
+class UuPredictiveBackPageTransitionsBuilder extends PageTransitionsBuilder {
+  const UuPredictiveBackPageTransitionsBuilder();
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 280);
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    // 手势事件必须由这里接管，否则路由动画不会被手指驱动
+    return _UuBackGestureDetector(
+      route: route,
+      child: _UuCardPageTransition(animation: animation, child: child),
+    );
+  }
+}
+
+/// 把 Android 的预测性返回手势事件转发给当前路由，驱动它的 animation。
+///
+/// 框架里这段逻辑藏在私有的 _PredictiveBackGestureDetector 里，
+/// 换掉 builder 就得自己写一份，否则手指拖动时动画完全不动。
+class _UuBackGestureDetector extends StatefulWidget {
+  const _UuBackGestureDetector({required this.route, required this.child});
+
+  final PageRoute<dynamic> route;
+  final Widget child;
+
+  @override
+  State<_UuBackGestureDetector> createState() => _UuBackGestureDetectorState();
+}
+
+class _UuBackGestureDetectorState extends State<_UuBackGestureDetector>
+    with WidgetsBindingObserver {
+  bool get _isEnabled =>
+      widget.route.isCurrent && widget.route.popGestureEnabled;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  bool handleStartBackGesture(PredictiveBackEvent backEvent) {
+    if (backEvent.isButtonEvent || !_isEnabled) {
+      return false;
+    }
+    widget.route.handleStartBackGesture(progress: 1 - backEvent.progress);
+    return true;
+  }
+
+  @override
+  void handleUpdateBackGestureProgress(PredictiveBackEvent backEvent) {
+    widget.route.handleUpdateBackGestureProgress(
+      progress: 1 - backEvent.progress,
+    );
+  }
+
+  @override
+  void handleCancelBackGesture() {
+    widget.route.handleCancelBackGesture();
+  }
+
+  @override
+  void handleCommitBackGesture() {
+    widget.route.handleCommitBackGesture();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+class _UuCardPageTransition extends StatelessWidget {
+  const _UuCardPageTransition({required this.animation, required this.child});
+
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: animation,
+      child: child,
+      builder: (context, child) {
+        // t: 0 = 页面完整显示；1 = 手势拉到最深
+        final t = (1.0 - animation.value).clamp(0.0, 1.0);
+        if (t <= 0.001) return child!;
+        final width = MediaQuery.sizeOf(context).width;
+        return Transform.translate(
+          offset: Offset(width * 0.18 * t, 0),
+          child: Transform.scale(
+            scale: 1.0 - 0.09 * t,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(20 * t),
+              child: child,
+            ),
+          ),
+        );
+      },
     );
   }
 }
