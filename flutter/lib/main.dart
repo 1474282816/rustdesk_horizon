@@ -372,6 +372,8 @@ void _runApp(
       navigatorKey: globalKey,
       debugShowCheckedModeBanner: false,
       title: title,
+      scrollBehavior:
+          isDesktop || isWeb ? null : const UuScrollBehavior(),
       theme: _themedApp(MyTheme.lightTheme, dark: false),
       darkTheme: _themedApp(MyTheme.darkTheme, dark: true),
       themeMode: themeMode,
@@ -509,6 +511,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           title: isWeb
               ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
               : bind.mainGetAppNameSync(),
+          scrollBehavior:
+              isDesktop || isWeb ? null : const UuScrollBehavior(),
           theme: _themedApp(MyTheme.lightTheme, dark: false),
           darkTheme: _themedApp(MyTheme.darkTheme, dark: true),
           themeMode: MyTheme.currentThemeMode(),

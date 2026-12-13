@@ -206,6 +206,23 @@ class UuMobileTheme {
   }
 }
 
+/// 手机端列表的过度滚动效果改成轻微拉伸，不再用主题蓝的发光效果。
+class UuScrollBehavior extends MaterialScrollBehavior {
+  const UuScrollBehavior();
+
+  @override
+  Widget buildOverscrollIndicator(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    return StretchingOverscrollIndicator(
+      axisDirection: details.direction,
+      child: child,
+    );
+  }
+}
+
 class UuMobileCard extends StatelessWidget {
   const UuMobileCard({
     super.key,
