@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/common/widgets/peers_view.dart';
+import 'package:flutter_hbb/common/widgets/address_book.dart';
 import 'package:flutter_hbb/mobile/pages/home_page.dart';
 import 'package:flutter_hbb/mobile/widgets/uu_mobile.dart';
 
@@ -26,7 +26,7 @@ class MyDevicesPage extends StatelessWidget implements PageShape {
           Expanded(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: RecentPeersView(menuPadding: null),
+              child: AddressBook(menuPadding: null),
             ),
           ),
         ],
