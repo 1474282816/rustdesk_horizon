@@ -75,6 +75,7 @@ class _PeersView extends StatefulWidget {
   final PeerCardBuilder peerCardBuilder;
   final PeerTabIndex peerTabIndex;
   final bool groupByOnline;
+  final bool hideSelf;
 
   const _PeersView(
       {required this.peers,
@@ -82,6 +83,7 @@ class _PeersView extends StatefulWidget {
       required this.peerTabIndex,
       this.peerFilter,
       this.groupByOnline = false,
+      this.hideSelf = false,
       Key? key})
       : super(key: key);
 
@@ -447,6 +449,13 @@ class _PeersViewState extends State<_PeersView>
 
   Future<List<Peer>>? matchPeers(
       String searchText, String sortedBy, List<Peer> peers) async {
+    if (widget.hideSelf) {
+      // 「可控设备」列表里不展示本机（自己没法连自己）
+      final myId = await localPeerIdFuture();
+      if (myId.isNotEmpty) {
+        peers = peers.where((peer) => peer.id != myId).toList();
+      }
+    }
     if (widget.peerFilter != null) {
       peers = peers.where((peer) => widget.peerFilter!(peer)).toList();
     }
@@ -502,6 +511,7 @@ abstract class BasePeersView extends StatelessWidget {
   final PeerFilter? peerFilter;
   final PeerCardBuilder peerCardBuilder;
   final bool groupByOnline;
+  final bool hideSelf;
 
   const BasePeersView({
     Key? key,
@@ -509,6 +519,7 @@ abstract class BasePeersView extends StatelessWidget {
     this.peerFilter,
     required this.peerCardBuilder,
     this.groupByOnline = false,
+    this.hideSelf = false,
   }) : super(key: key);
 
   @override
@@ -536,7 +547,8 @@ abstract class BasePeersView extends StatelessWidget {
         peerFilter: peerFilter,
         peerCardBuilder: peerCardBuilder,
         peerTabIndex: peerTabIndex,
-        groupByOnline: groupByOnline);
+        groupByOnline: groupByOnline,
+        hideSelf: hideSelf);
   }
 }
 
@@ -606,11 +618,13 @@ class AddressBookPeersView extends BasePeersView {
       {Key? key,
       EdgeInsets? menuPadding,
       ScrollController? scrollController,
-      bool groupByOnline = false})
+      bool groupByOnline = false,
+      bool hideSelf = false})
       : super(
           key: key,
           peerTabIndex: PeerTabIndex.ab,
           groupByOnline: groupByOnline,
+          hideSelf: hideSelf,
           peerFilter: (Peer peer) =>
               _hitTag(gFFI.abModel.selectedTags, peer.tags),
           peerCardBuilder: (Peer peer) => AddressBookPeerCard(

@@ -712,6 +712,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       sections: [
         customClientSection,
         UuSettingsSection(title: Text(translate("Settings")), tiles: [
+          SettingsTile(
+            title: Text(uuT('Device name', '本机名称')),
+            leading: const Icon(Icons.badge_outlined),
+            trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+            onPressed: (context) => _renameLocalDevice(),
+          ),
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
                 title: Text(translate('ID/Relay Server')),
@@ -1033,6 +1039,30 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       );
     }
     return settings;
+  }
+
+  /// 修改本机名称：同时更新本地别名和账号地址簿里的这条记录
+  Future<void> _renameLocalDevice() async {
+    final myId = await bind.mainGetMyId();
+    if (myId.isEmpty) return;
+    final stored = await bind.mainGetPeerOption(id: myId, key: 'alias');
+    final oldName = stored.isNotEmpty ? stored : myId;
+    renameDialog(
+      oldName: oldName,
+      onSubmit: (String newName) async {
+        final name = newName.trim();
+        if (name.isEmpty || name == oldName) return;
+        try {
+          if (gFFI.userModel.isLogin) {
+            await gFFI.abModel.changeAlias(id: myId, alias: name);
+          }
+        } catch (e) {
+          debugPrint('changeAlias failed: $e');
+        }
+        await bind.mainSetPeerAlias(id: myId, alias: name);
+        if (mounted) setState(() {});
+      },
+    );
   }
 
   Widget _buildUuProfileHeader(BuildContext context) {
