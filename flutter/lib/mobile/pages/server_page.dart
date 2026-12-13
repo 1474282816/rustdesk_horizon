@@ -14,6 +14,7 @@ import '../../consts.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
 import 'home_page.dart';
+import '../widgets/uu_mobile.dart';
 
 class ServerPage extends StatefulWidget implements PageShape {
   @override
@@ -806,6 +807,46 @@ class PaddingCard extends StatelessWidget {
                   )
                 ],
               )));
+    }
+    if (isAndroid) {
+      return Container(
+        width: double.maxFinite,
+        margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: UuMobileColors.surface(context),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: UuMobileColors.border(context)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (title != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  children: [
+                    if (titleIcon != null)
+                      Icon(titleIcon!.icon,
+                          size: 18, color: UuMobileColors.primary),
+                    if (titleIcon != null) const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        title!,
+                        style: TextStyle(
+                          color: UuMobileColors.text(context),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            child,
+          ],
+        ),
+      );
     }
     return SizedBox(
         width: double.maxFinite,

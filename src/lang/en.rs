@@ -333,5 +333,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Recent connections", "Recent connections"),
         ("Not signed in", "Not signed in"),
         ("Account and devices", "Account and devices"),
+        ("Place the QR code inside the frame", "Place the QR code inside the frame"),
     ].iter().cloned().collect();
 }
