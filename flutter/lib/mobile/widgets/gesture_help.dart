@@ -7,6 +7,7 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:toggle_switch/toggle_switch.dart';
+import 'uu_mobile.dart';
 
 class GestureIcons {
   static const String _family = 'gestureicons';
@@ -215,9 +216,10 @@ class _GestureHelpState extends State<GestureHelp> {
                         child: ToggleSwitch(
                           initialLabelIndex: _selectedIndex,
                           activeFgColor: Colors.white,
-                          inactiveFgColor: Colors.white60,
-                          activeBgColor: [MyTheme.accent],
-                          inactiveBgColor: Theme.of(context).hintColor,
+                          inactiveFgColor:
+                              UuMobileColors.darkTextSecondary,
+                          activeBgColor: [UuMobileColors.primary],
+                          inactiveBgColor: UuMobileColors.darkSurface2,
                           totalSwitches: 2,
                           minWidth: 150,
                           fontSize: 15,
@@ -478,7 +480,7 @@ class GestureInfo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accentColor = MyTheme.accent;
+    final accentColor = UuMobileColors.primary;
     final iconColor = isCustom ? accentColor : accentColor;
     const iconSize = 35.0;
 

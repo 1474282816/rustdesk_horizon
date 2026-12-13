@@ -433,6 +433,103 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           ? getBottomAppBar()
           : Offstage());
 
+  Widget _buildTopStatus() {
+    final pi = gFFI.ffiModel.pi;
+    final title = pi.username.isNotEmpty
+        ? '${pi.username}@${pi.hostname}'
+        : (pi.hostname.isNotEmpty ? pi.hostname : widget.id);
+    final connectionType = ConnectionTypeState.find(widget.id);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+      decoration: BoxDecoration(
+        color: UuMobileColors.darkSurface.withOpacity(0.9),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: UuMobileColors.darkBorder),
+        boxShadow: const [
+          BoxShadow(color: Color(0x33000000), blurRadius: 12),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: UuMobileColors.primaryTint,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: const Icon(Icons.desktop_windows_rounded,
+                size: 17, color: UuMobileColors.primary),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: UuMobileColors.darkText,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  'ID ${widget.id}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: UuMobileColors.darkTextMuted,
+                    fontSize: 10,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Obx(() {
+            final direct = connectionType.direct.value == 'true';
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: direct
+                        ? UuMobileColors.success
+                        : UuMobileColors.warning,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  translate(direct ? 'Direct' : 'Relay'),
+                  style: const TextStyle(
+                    color: UuMobileColors.darkTextSecondary,
+                    fontSize: 10,
+                  ),
+                ),
+              ],
+            );
+          }),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: () {
+              setState(() => _showBar = false);
+              _startAutoHideTimer();
+            },
+            icon: const Icon(Icons.close_rounded,
+                size: 17, color: UuMobileColors.darkTextMuted),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final keyboardIsVisible =
@@ -504,7 +601,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 ],
               )),
           body: Obx(
-            () => getRawPointerAndKeyBody(Overlay(
+            () => Stack(children: [
+              Positioned.fill(
+                child: getRawPointerAndKeyBody(Overlay(
               initialEntries: [
                 OverlayEntry(builder: (context) {
                   return Container(
@@ -547,10 +646,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                   );
                 })
               ],
-            )),
-          )),
+            ))),
+              if (_showBar && !keyboardIsVisible)
+                Positioned(
+                  top: MediaQuery.of(context).padding.top + 8,
+                  left: 16,
+                  right: 16,
+                  child: _buildTopStatus(),
+                ),
+            ]),
+          ),
       ),
-    );
+    ));
   }
 
   Widget getRawPointerAndKeyBody(Widget child) {
@@ -1174,14 +1281,30 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           //limits the touch area to the button area
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(5.0),
+            borderRadius: BorderRadius.circular(8.0),
+            side: BorderSide(
+              color: active == true
+                  ? UuMobileColors.primary
+                  : UuMobileColors.darkBorder,
+            ),
           ),
-          backgroundColor: active == true ? MyTheme.accent80 : null,
+          backgroundColor: active == true
+              ? UuMobileColors.primaryTint
+              : UuMobileColors.darkSurface2,
         ),
         child: icon != null
-            ? Icon(icon, size: 14, color: Colors.white)
+            ? Icon(icon,
+                size: 14,
+                color: active == true
+                    ? UuMobileColors.primary
+                    : UuMobileColors.darkText)
             : Text(translate(text),
-                style: TextStyle(color: Colors.white, fontSize: 11)),
+                style: TextStyle(
+                  color: active == true
+                      ? UuMobileColors.primary
+                      : UuMobileColors.darkText,
+                  fontSize: 11,
+                )),
         onPressed: onPressed);
   }
 
@@ -1223,7 +1346,7 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
               width: 18,
               height: 40,
               decoration: BoxDecoration(
-                color: MyTheme.dynamicAccent.withOpacity(0.6),
+                color: UuMobileColors.primary.withOpacity(0.72),
                 borderRadius: const BorderRadius.only(
                   topLeft: Radius.circular(20),
                   bottomLeft: Radius.circular(20),
@@ -1375,7 +1498,11 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     });
     return Container(
         key: _key,
-        color: Color(0xAA000000),
+        decoration: const BoxDecoration(
+          color: Color(0xF216161A),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+          border: Border(top: BorderSide(color: UuMobileColors.darkBorder)),
+        ),
         padding: EdgeInsets.only(
             top: _keyboardVisibilityController.isVisible ? 24 : 4, bottom: 8),
         child: Wrap(
