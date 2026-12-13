@@ -849,56 +849,111 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void showActions(String id) async {
-    final size = MediaQuery.of(context).size;
-    final x = 120.0;
-    final y = size.height;
     final mobileActionMenus = _getMobileActionMenus();
     final menus = toolbarControls(context, id, gFFI);
-    final themeIndex = mobileActionMenus.length + menus.length;
-
-    final List<PopupMenuEntry<int>> more = [
-      ...mobileActionMenus
-          .asMap()
-          .entries
-          .map((e) =>
-              PopupMenuItem<int>(child: e.value.getChild(), value: e.key))
-          .toList(),
-      if (mobileActionMenus.isNotEmpty) PopupMenuDivider(),
-      ...menus
-          .asMap()
-          .entries
-          .map((e) => PopupMenuItem<int>(
-              child: e.value.getChild(),
-              value: e.key + mobileActionMenus.length))
-          .toList(),
-      PopupMenuDivider(),
-      PopupMenuItem<int>(
-        value: themeIndex,
-        child: Row(children: [
-          const Icon(Icons.palette, size: 18),
-          const SizedBox(width: 8),
-          Text(translate('Theme Customization')),
-        ]),
-      ),
-    ];
-    () async {
-      var index = await showMenu(
-        context: context,
-        position: RelativeRect.fromLTRB(x, y, x, y),
-        items: more,
-        elevation: 8,
-      );
-      if (index != null) {
-        if (index == themeIndex) {
-          Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const ThemeSettingsPage()));
-        } else if (index < mobileActionMenus.length) {
-          mobileActionMenus[index].onPressed?.call();
-        } else if (index < mobileActionMenus.length + menus.length) {
-          menus[index - mobileActionMenus.length].onPressed?.call();
-        }
-      }
-    }();
+    final allMenus = [...mobileActionMenus, ...menus];
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        return Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(sheetContext).size.height * 0.72,
+          ),
+          decoration: const BoxDecoration(
+            color: UuMobileColors.darkSurface,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+            border: Border(
+              top: BorderSide(color: UuMobileColors.darkBorder),
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(top: 8, bottom: 6),
+                  decoration: BoxDecoration(
+                    color: UuMobileColors.darkBorder,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                  child: Row(
+                    children: [
+                      Text(
+                        translate('Remote controls'),
+                        style: const TextStyle(
+                          color: UuMobileColors.darkText,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        icon: const Icon(Icons.close_rounded,
+                            color: UuMobileColors.darkTextMuted),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+                    child: Column(
+                      children: [
+                        ...allMenus.map((menu) => ListTile(
+                              dense: true,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              leading: const Icon(Icons.tune_rounded,
+                                  size: 20, color: UuMobileColors.primary),
+                              title: menu.getChild(),
+                              onTap: () {
+                                Navigator.pop(sheetContext);
+                                menu.onPressed?.call();
+                              },
+                            )),
+                        const Divider(
+                            color: UuMobileColors.darkBorder, height: 20),
+                        ListTile(
+                          dense: true,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          leading: const Icon(Icons.palette_rounded,
+                              size: 20, color: UuMobileColors.primary),
+                          title: Text(
+                            translate('Theme Customization'),
+                            style:
+                                const TextStyle(color: UuMobileColors.darkText),
+                          ),
+                          onTap: () {
+                            Navigator.pop(sheetContext);
+                            Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                    builder: (_) =>
+                                        const ThemeSettingsPage()));
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   onPressedTextChat(String id) {

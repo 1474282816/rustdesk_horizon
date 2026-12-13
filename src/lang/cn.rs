@@ -826,5 +826,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Not signed in", "未登录"),
         ("Account and devices", "账号与设备"),
         ("Place the QR code inside the frame", "将二维码放入框内，即可自动识别"),
+        ("Remote controls", "远程控制"),
     ].iter().cloned().collect();
 }
