@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -240,26 +239,29 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         VoidCallback onFieldSubmitted) {
                       updateTextAndPreserveSelection(
                           fieldTextEditingController, _idController.text);
-                      return AutoSizeTextField(
+                      return TextField(
                         controller: fieldTextEditingController,
                         focusNode: fieldFocusNode,
-                        minFontSize: 18,
                         autocorrect: false,
                         enableSuggestions: false,
                         keyboardType: TextInputType.visiblePassword,
-                        // keyboardType: TextInputType.number,
                         onChanged: (String text) {
                           _idController.id = text;
                         },
                         style: TextStyle(
                           fontFamily: 'WorkSans',
                           fontWeight: FontWeight.w600,
-                          fontSize: 28,
+                          fontSize: 18,
                           color: UuMobileColors.text(context),
                         ),
                         textAlignVertical: TextAlignVertical.center,
                         decoration: InputDecoration(
-                          hintText: uuT('Please enter device ID', '请输入设备 ID'),
+                          hintText:
+                              uuT('Please enter device ID', '请输入设备 ID'),
+                          hintStyle: TextStyle(
+                            color: UuMobileColors.textMuted(context),
+                            fontSize: 16,
+                          ),
                           isCollapsed: true,
                           contentPadding: EdgeInsets.zero,
                           border: InputBorder.none,
