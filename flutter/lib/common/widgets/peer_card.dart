@@ -14,6 +14,7 @@ import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
+import '../../mobile/widgets/uu_mobile.dart';
 import 'dart:math' as math;
 
 typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
@@ -82,6 +83,106 @@ class _PeerCardState extends State<_PeerCard>
 
   Widget _buildPortrait() {
     final peer = super.widget.peer;
+    if (isAndroid) {
+      final name = hideUsernameOnCard == true
+          ? peer.hostname
+          : '${peer.username}${peer.username.isNotEmpty && peer.hostname.isNotEmpty ? '@' : ''}${peer.hostname}';
+      return Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        decoration: BoxDecoration(
+          color: UuMobileColors.surface(context),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: UuMobileColors.border(context)),
+        ),
+        child: gestureDetector(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: str2color('${peer.id}${peer.platform}', 0x26),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: getPlatformImage(peer.platform, size: 28),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              peer.alias.isEmpty
+                                  ? formatID(peer.id)
+                                  : peer.alias,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: UuMobileColors.text(context),
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (_shouldBuildPasswordIcon(peer))
+                            const Padding(
+                              padding: EdgeInsets.only(left: 4),
+                              child: Icon(Icons.key_rounded,
+                                  size: 13, color: UuMobileColors.warning),
+                            ),
+                          if (peer.online) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                color: UuMobileColors.success,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (name.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: UuMobileColors.textSecondary(context),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                      if (_showNote(peer)) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          peer.note,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: UuMobileColors.textMuted(context),
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right_rounded,
+                    color: UuMobileColors.textMuted(context), size: 22),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Card(
         margin: EdgeInsets.symmetric(horizontal: 2),
         child: gestureDetector(

@@ -15,9 +15,11 @@ import '../../common.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 import '../../consts.dart';
+import '../../desktop/widgets/uu/uu_i18n.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/dialog.dart';
+import '../widgets/uu_mobile.dart';
 import 'theme_settings_page.dart';
 import 'home_page.dart';
 import 'scan_page.dart';
@@ -1003,7 +1005,109 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
       ],
     );
+    if (isAndroid) {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: _buildUuProfileHeader(context),
+          ),
+          Expanded(
+            child: SettingsTheme(
+              platform: DevicePlatform.android,
+              themeData: SettingsThemeData(
+                settingsListBackground: UuMobileColors.bg(context),
+                settingsSectionBackground: UuMobileColors.surface(context),
+                tileHighlightColor: UuMobileColors.primaryTint,
+                dividerColor: UuMobileColors.border(context),
+                titleTextColor: UuMobileColors.textSecondary(context),
+                settingsTileTextColor: UuMobileColors.text(context),
+                leadingIconsColor: UuMobileColors.primary,
+                trailingTextColor: UuMobileColors.textMuted(context),
+                tileDescriptionTextColor: UuMobileColors.textMuted(context),
+              ),
+              child: settings,
+            ),
+          ),
+        ],
+      );
+    }
     return settings;
+  }
+
+  Widget _buildUuProfileHeader(BuildContext context) {
+    return UuMobileCard(
+      padding: const EdgeInsets.all(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () {
+          if (gFFI.userModel.userName.value.isEmpty) {
+            loginDialog();
+          } else {
+            logOutConfirmDialog();
+          }
+        },
+        child: Row(
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    UuMobileColors.primary,
+                    UuMobileColors.primaryDark
+                  ],
+                ),
+              ),
+              child: const Icon(Icons.person_rounded,
+                  color: Colors.white, size: 30),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Obx(() => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        gFFI.userModel.userName.value.isEmpty
+                            ? uuT('Not signed in', '未登录')
+                            : gFFI.userModel.userName.value,
+                        style: TextStyle(
+                          color: UuMobileColors.text(context),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      FutureBuilder<String>(
+                        future: bind.mainGetMyId(),
+                        builder: (context, snapshot) {
+                          final id = snapshot.data ?? '';
+                          return Text(
+                            id.isEmpty
+                                ? uuT('Account and devices', '账号与设备')
+                                : 'ID: $id',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: UuMobileColors.textSecondary(context),
+                              fontSize: 12,
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  )),
+            ),
+            Icon(Icons.chevron_right_rounded,
+                color: UuMobileColors.textMuted(context)),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<bool> canStartOnBoot() async {
