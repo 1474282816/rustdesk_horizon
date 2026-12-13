@@ -257,11 +257,17 @@ class _ConnectionPageState extends State<ConnectionPage> {
                           fontSize: 28,
                           color: UuMobileColors.text(context),
                         ),
+                        textAlignVertical: TextAlignVertical.center,
                         decoration: InputDecoration(
                           hintText: uuT('Please enter device ID', '请输入设备 ID'),
-                          isDense: true,
+                          isCollapsed: true,
                           contentPadding: EdgeInsets.zero,
                           border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          errorBorder: InputBorder.none,
+                          focusedErrorBorder: InputBorder.none,
                         ),
                         inputFormatters: [IDTextInputFormatter()],
                         onSubmitted: (_) {

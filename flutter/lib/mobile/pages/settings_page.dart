@@ -1017,20 +1017,24 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             child: _buildUuProfileHeader(context),
           ),
           Expanded(
-            child: SettingsTheme(
-              platform: DevicePlatform.android,
-              themeData: SettingsThemeData(
-                settingsListBackground: UuMobileColors.bg(context),
-                settingsSectionBackground: UuMobileColors.surface(context),
-                tileHighlightColor: UuMobileColors.primaryTint,
-                dividerColor: UuMobileColors.border(context),
-                titleTextColor: UuMobileColors.textSecondary(context),
-                settingsTileTextColor: UuMobileColors.text(context),
-                leadingIconsColor: UuMobileColors.primary,
-                trailingTextColor: UuMobileColors.textMuted(context),
-                tileDescriptionTextColor: UuMobileColors.textMuted(context),
+            child: MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(0.84)),
+              child: SettingsTheme(
+                platform: DevicePlatform.android,
+                themeData: SettingsThemeData(
+                  settingsListBackground: UuMobileColors.bg(context),
+                  settingsSectionBackground: UuMobileColors.surface(context),
+                  tileHighlightColor: UuMobileColors.primaryTint,
+                  dividerColor: UuMobileColors.border(context),
+                  titleTextColor: UuMobileColors.textSecondary(context),
+                  settingsTileTextColor: UuMobileColors.text(context),
+                  leadingIconsColor: UuMobileColors.primary,
+                  trailingTextColor: UuMobileColors.textMuted(context),
+                  tileDescriptionTextColor: UuMobileColors.textMuted(context),
+                ),
+                child: settings,
               ),
-              child: settings,
             ),
           ),
         ],
@@ -1073,7 +1077,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                         : gFFI.userModel.userName.value,
                     style: TextStyle(
                       color: UuMobileColors.text(context),
-                      fontSize: 22,
+                      fontSize: 20,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -1090,7 +1094,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: UuMobileColors.textSecondary(context),
-                          fontSize: 13,
+                          fontSize: 12,
                         ),
                       );
                     },

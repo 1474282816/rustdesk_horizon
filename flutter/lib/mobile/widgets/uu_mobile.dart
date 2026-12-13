@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 /// UU 远程 Android 端的配色与基础控件。
 ///
@@ -93,6 +94,15 @@ class UuMobileTheme {
         backgroundColor: bg,
         surfaceTintColor: Colors.transparent,
         foregroundColor: text,
+        systemOverlayStyle: SystemUiOverlayStyle(
+          statusBarColor: bg,
+          statusBarIconBrightness:
+              dark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+          systemNavigationBarColor: surface,
+          systemNavigationBarIconBrightness:
+              dark ? Brightness.light : Brightness.dark,
+        ),
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
