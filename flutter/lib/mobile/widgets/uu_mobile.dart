@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:settings_ui/settings_ui.dart';
 
 /// UU 远程 Android 端的配色与基础控件。
 ///
@@ -355,6 +356,70 @@ class UuSectionTitle extends StatelessWidget {
         ),
         const Spacer(),
         if (trailing != null) trailing!,
+      ],
+    );
+  }
+}
+
+/// 圆角卡片式的设置分节。
+///
+/// settings_ui 自带的安卓分节是整条铺满的方角色块，和 UU 的卡片风格不一致，
+/// 这里自己渲染一层：左侧留白 + 16 圆角 + 行间分隔线。
+class UuSettingsSection extends AbstractSettingsSection {
+  const UuSettingsSection({
+    super.key,
+    required this.tiles,
+    this.title,
+    this.margin,
+  });
+
+  final List<AbstractSettingsTile> tiles;
+  final Widget? title;
+  final EdgeInsetsGeometry? margin;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = SettingsTheme.of(context).themeData;
+    final sectionMargin =
+        margin ?? const EdgeInsets.symmetric(horizontal: 16, vertical: 6);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (title != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(28, 18, 28, 8),
+            child: DefaultTextStyle(
+              style: TextStyle(
+                color: theme.titleTextColor,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+              child: title!,
+            ),
+          ),
+        Container(
+          margin: sectionMargin,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: theme.settingsSectionBackground,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            children: [
+              for (int i = 0; i < tiles.length; i++) ...[
+                if (i > 0)
+                  Divider(
+                    height: 1,
+                    thickness: 1,
+                    indent: 24,
+                    color: theme.dividerColor,
+                  ),
+                tiles[i],
+              ],
+            ],
+          ),
+        ),
       ],
     );
   }
