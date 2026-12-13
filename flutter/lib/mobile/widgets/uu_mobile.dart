@@ -359,19 +359,17 @@ class UuSectionTitle extends StatelessWidget {
   }
 }
 
-/// 安卓预测性返回转场（自实现）。
+/// 安卓预测性返回转场（按原生 Android 规格自实现）。
 ///
-/// 手势进行中：本页缩小、右移、加圆角，下面直接露出上一页；
-/// 松手取消则回到原位，松手确认则整页继续右滑并消失。
+/// 手势进行中：本页缩到 0.9、右移 (屏宽/20-8)、加 32 圆角并带阴影，
+/// 纵向跟着手指走；上一页同时从 0.95 放大淡入到 1.0。
+/// 松手取消回到原位，确认则继续右滑退出。
 ///
 /// 不用框架自带的 PredictiveBackPageTransitionsBuilder：
-/// 当前 Flutter 版本上它在本项目里会把本页整页画没，
-/// 只剩上一页 + 左边缘一点阴影（实测录屏确认）。
+/// 它在 3.24.5 上把本页透明度渐变写成前 65% 权重恒为 0，
+/// 手指一拖动整页就不可见，只剩上一页和窗口底色。
 class UuPredictiveBackPageTransitionsBuilder extends PageTransitionsBuilder {
   const UuPredictiveBackPageTransitionsBuilder();
-
-  @override
-  Duration get transitionDuration => const Duration(milliseconds: 280);
 
   @override
   Widget buildTransitions<T>(
@@ -381,23 +379,38 @@ class UuPredictiveBackPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    // 手势事件必须由这里接管，否则路由动画不会被手指驱动
+    // 手势事件必须由这里接管，否则路由的 animation 不会被手指驱动
     return _UuBackGestureDetector(
       route: route,
-      child: _UuCardPageTransition(animation: animation, child: child),
+      builder: (PredictiveBackEvent? startEvent,
+          PredictiveBackEvent? currentEvent) {
+        return _UuCardPageTransition(
+          route: route,
+          animation: animation,
+          secondaryAnimation: secondaryAnimation,
+          startBackEvent: startEvent,
+          currentBackEvent: currentEvent,
+          child: child,
+        );
+      },
     );
   }
 }
 
+typedef _UuBackTransitionBuilder = Widget Function(
+  PredictiveBackEvent? startEvent,
+  PredictiveBackEvent? currentEvent,
+);
+
 /// 把 Android 的预测性返回手势事件转发给当前路由，驱动它的 animation。
 ///
-/// 框架里这段逻辑藏在私有的 _PredictiveBackGestureDetector 里，
-/// 换掉 builder 就得自己写一份，否则手指拖动时动画完全不动。
+/// 框架里这段逻辑藏在私有的 _PredictiveBackGestureDetector 中，
+/// 换掉 builder 就得自己写一份，否则拖动时动画完全不动。
 class _UuBackGestureDetector extends StatefulWidget {
-  const _UuBackGestureDetector({required this.route, required this.child});
+  const _UuBackGestureDetector({required this.route, required this.builder});
 
   final PageRoute<dynamic> route;
-  final Widget child;
+  final _UuBackTransitionBuilder builder;
 
   @override
   State<_UuBackGestureDetector> createState() => _UuBackGestureDetectorState();
@@ -405,6 +418,9 @@ class _UuBackGestureDetector extends StatefulWidget {
 
 class _UuBackGestureDetectorState extends State<_UuBackGestureDetector>
     with WidgetsBindingObserver {
+  PredictiveBackEvent? _startEvent;
+  PredictiveBackEvent? _currentEvent;
+
   bool get _isEnabled =>
       widget.route.isCurrent && widget.route.popGestureEnabled;
 
@@ -426,6 +442,10 @@ class _UuBackGestureDetectorState extends State<_UuBackGestureDetector>
       return false;
     }
     widget.route.handleStartBackGesture(progress: 1 - backEvent.progress);
+    setState(() {
+      _startEvent = backEvent;
+      _currentEvent = backEvent;
+    });
     return true;
   }
 
@@ -434,49 +454,131 @@ class _UuBackGestureDetectorState extends State<_UuBackGestureDetector>
     widget.route.handleUpdateBackGestureProgress(
       progress: 1 - backEvent.progress,
     );
+    if (mounted) {
+      setState(() => _currentEvent = backEvent);
+    }
   }
 
   @override
   void handleCancelBackGesture() {
     widget.route.handleCancelBackGesture();
+    if (mounted) {
+      setState(() {
+        _startEvent = null;
+        _currentEvent = null;
+      });
+    }
   }
 
   @override
   void handleCommitBackGesture() {
     widget.route.handleCommitBackGesture();
+    if (mounted) {
+      setState(() {
+        _startEvent = null;
+        _currentEvent = null;
+      });
+    }
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) => widget.builder(_startEvent, _currentEvent);
 }
 
+/// 原生预测性返回的几何参数（Pixel 9 / Android 14 上量的值）。
 class _UuCardPageTransition extends StatelessWidget {
-  const _UuCardPageTransition({required this.animation, required this.child});
+  const _UuCardPageTransition({
+    required this.route,
+    required this.animation,
+    required this.secondaryAnimation,
+    required this.startBackEvent,
+    required this.currentBackEvent,
+    required this.child,
+  });
 
+  final PageRoute<dynamic> route;
   final Animation<double> animation;
+  final Animation<double> secondaryAnimation;
+  final PredictiveBackEvent? startBackEvent;
+  final PredictiveBackEvent? currentBackEvent;
   final Widget child;
+
+  static const double _kMinScale = 0.90;
+  static const double _kMargin = 8;
+  static const double _kDeviceRadius = 32;
+
+  /// 跟着手指纵向移动的量，原生会限制在一屏高的 1/20 以内
+  double _yShift(Size size) {
+    final double startY = startBackEvent?.touchOffset?.dy ?? 0;
+    final double currentY = currentBackEvent?.touchOffset?.dy ?? 0;
+    final double maxShift = (size.height / 20) - _kMargin;
+    if (maxShift <= 0) return 0;
+    final double raw = currentY - startY;
+    final double eased = Curves.easeOut.transform(
+          (raw.abs() / size.height).clamp(0.0, 1.0),
+        ) *
+        raw.sign *
+        maxShift;
+    return eased.clamp(-maxShift, maxShift);
+  }
+
+  Widget _buildCurrent(BuildContext context, Widget child) {
+    final Size size = MediaQuery.sizeOf(context);
+    final double t = (1.0 - animation.value).clamp(0.0, 1.0);
+    if (t <= 0.001) return child;
+    final double xShift = (size.width / 20) - _kMargin;
+    final BorderRadius radius = BorderRadius.circular(_kDeviceRadius * t);
+    return Transform.translate(
+      offset: Offset(xShift * t, _yShift(size)),
+      child: Transform.scale(
+        scale: 1 - (1 - _kMinScale) * t,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.16 * t),
+                blurRadius: 24 * t,
+              ),
+            ],
+          ),
+          child: ClipRRect(borderRadius: radius, child: child),
+        ),
+      ),
+    );
+  }
+
+  /// 上一页：0.95 → 1.0 放大淡入
+  Widget _buildBelow(BuildContext context, Widget child) {
+    final double p = (1.0 - secondaryAnimation.value).clamp(0.0, 1.0);
+    if (p <= 0.001) return child;
+    return Opacity(
+      opacity: 0.95 + 0.05 * p,
+      child: Transform.scale(scale: 0.95 + 0.05 * p, child: child),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: animation,
-      child: child,
-      builder: (context, child) {
-        // t: 0 = 页面完整显示；1 = 手势拉到最深
-        final t = (1.0 - animation.value).clamp(0.0, 1.0);
-        if (t <= 0.001) return child!;
-        final width = MediaQuery.sizeOf(context).width;
-        return Transform.translate(
-          offset: Offset(width * 0.18 * t, 0),
-          child: Transform.scale(
-            scale: 1.0 - 0.09 * t,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(20 * t),
-              child: child,
-            ),
-          ),
-        );
-      },
-    );
+    // 被返回的那一页：当前页，或正在退出的页（pop 动画还没走完）
+    final bool isPrimary = route.isCurrent || animation.value < 1.0;
+    if (isPrimary) {
+      return AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (BuildContext context, Widget? child) =>
+            _buildCurrent(context, child!),
+      );
+    }
+    // 只在返回手势进行中处理上一页，避免弹窗打开时把底下的页面缩小
+    if (route.popGestureInProgress && secondaryAnimation.value < 0.999) {
+      return AnimatedBuilder(
+        animation: secondaryAnimation,
+        child: child,
+        builder: (BuildContext context, Widget? child) =>
+            _buildBelow(context, child!),
+      );
+    }
+    return child;
   }
 }
