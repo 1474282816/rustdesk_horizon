@@ -23,6 +23,7 @@ import 'package:provider/provider.dart';
 import 'package:pull_down_button/pull_down_button.dart';
 
 import '../../common.dart';
+import '../../mobile/widgets/uu_mobile.dart';
 import '../../models/platform_model.dart';
 
 class PeerTabPage extends StatefulWidget {
@@ -110,7 +111,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Obx(() => SizedBox(
-              height: 32,
+              height: isAndroid ? 40 : 32,
               child: Container(
                 padding: stateGlobal.isPortrait.isTrue
                     ? EdgeInsets.symmetric(horizontal: 2)
@@ -136,6 +137,61 @@ class _PeerTabPageState extends State<PeerTabPage>
 
   Widget _createSwitchBar(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
+    if (isAndroid) {
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        child: Row(
+          children: model.visibleEnabledOrderedIndexs.map((t) {
+            final selected = model.currentTab == t;
+            final color = selected
+                ? Colors.white
+                : UuMobileColors.textSecondary(context);
+            return Padding(
+              padding: const EdgeInsets.only(right: 8, bottom: 2),
+              child: Material(
+                color: selected
+                    ? UuMobileColors.primary
+                    : UuMobileColors.surface(context),
+                borderRadius: BorderRadius.circular(999),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: isOptionFixed(kOptionPeerTabIndex)
+                      ? null
+                      : () async {
+                          await handleTabSelection(t);
+                          await bind.setLocalFlutterOption(
+                              k: kOptionPeerTabIndex, v: t.toString());
+                        },
+                  onLongPress: mobileShowTabVisibilityMenu,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(model.tabIcon(t), size: 14, color: color),
+                        const SizedBox(width: 4),
+                        Text(
+                          model.tabTooltip(t),
+                          style: TextStyle(
+                            color: color,
+                            fontSize: 12,
+                            fontWeight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      );
+    }
     var counter = -1;
     return ReorderableListView(
         buildDefaultDragHandles: false,

@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_mobile.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
@@ -470,7 +471,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         : Icons.expand_less,
                     color: Colors.white,
                   ),
-                  backgroundColor: MyTheme.dynamicAccent,
+                  backgroundColor: UuMobileColors.primary,
+                  elevation: 2,
+                  shape: const CircleBorder(),
                   onPressed: () {
                     setState(() {
                       if (keyboardIsVisible) {
@@ -569,15 +572,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget getBottomAppBar() {
     final ffiModel = Provider.of<FfiModel>(context);
     return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
       child: BackdropFilter(
         filter: ui.ImageFilter.blur(
             sigmaX: MyTheme.isSoberTheme ? 10 : 0,
             sigmaY: MyTheme.isSoberTheme ? 10 : 0),
         child: BottomAppBar(
-          elevation: MyTheme.isSoberTheme ? 0 : 10,
+          elevation: 0,
           padding: EdgeInsets.zero,
-          color: MyTheme.dynamicAccent.withOpacity(
-              MyTheme.isSoberTheme ? 0.5 : 1.0),
+          color: UuMobileColors.darkSurface.withOpacity(0.96),
           child: Row(
             mainAxisSize: MainAxisSize.max,
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -971,8 +974,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   /// aka changeTouchMode
-  BottomAppBar getGestureHelp() {
-    return BottomAppBar(
+  Widget getGestureHelp() {
+    return ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        child: BottomAppBar(
+        elevation: 0,
+        color: UuMobileColors.darkSurface.withOpacity(0.96),
         child: Stack(
           children: [
             SingleChildScrollView(
@@ -1011,7 +1018,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ),
             ),
           ],
-        ));
+        )));
   }
 
   // * Currently mobile does not enable map mode
