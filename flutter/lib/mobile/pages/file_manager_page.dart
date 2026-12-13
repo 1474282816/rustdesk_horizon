@@ -8,6 +8,7 @@ import 'package:toggle_switch/toggle_switch.dart';
 
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
+import '../widgets/uu_mobile.dart';
 
 class FileManagerPage extends StatefulWidget {
   FileManagerPage(
@@ -122,13 +123,13 @@ class _FileManagerPageState extends State<FileManagerPage> {
           centerTitle: true,
           title: ToggleSwitch(
             initialLabelIndex: showLocal ? 0 : 1,
-            activeBgColor: [MyTheme.idColor],
+            activeBgColor: [UuMobileColors.primary],
             inactiveBgColor: Theme.of(context).brightness == Brightness.light
-                ? MyTheme.grayBg
-                : null,
+                ? UuMobileColors.surface(context)
+                : UuMobileColors.darkSurface2,
             inactiveFgColor: Theme.of(context).brightness == Brightness.light
-                ? Colors.black54
-                : null,
+                ? UuMobileColors.textSecondary(context)
+                : UuMobileColors.darkTextSecondary,
             totalSwitches: 2,
             minWidth: 100,
             fontSize: 15,

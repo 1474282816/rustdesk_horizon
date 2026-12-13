@@ -16,6 +16,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../common.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
+import '../../mobile/widgets/uu_mobile.dart';
 import 'peer_card.dart';
 
 typedef PeerFilter = bool Function(Peer peer);
@@ -191,18 +192,34 @@ class _PeersViewState extends State<_PeersView>
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(
-                  Icons.sentiment_very_dissatisfied_rounded,
-                  color: Theme.of(context).tabBarTheme.labelColor,
-                  size: 40,
-                ).paddingOnly(bottom: 10),
+                if (isAndroid)
+                  Container(
+                    width: 64,
+                    height: 64,
+                    decoration: const BoxDecoration(
+                      color: UuMobileColors.primaryTint,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.devices_other_rounded,
+                        color: UuMobileColors.primary, size: 30),
+                  ).paddingOnly(bottom: 12)
+                else
+                  Icon(
+                    Icons.sentiment_very_dissatisfied_rounded,
+                    color: Theme.of(context).tabBarTheme.labelColor,
+                    size: 40,
+                  ).paddingOnly(bottom: 10),
                 Text(
                   translate(
                     _emptyMessages[widget.peers.loadEvent] ?? 'Empty',
                   ),
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: Theme.of(context).tabBarTheme.labelColor,
+                    color: isAndroid
+                        ? UuMobileColors.textSecondary(context)
+                        : Theme.of(context).tabBarTheme.labelColor,
+                    fontSize: isAndroid ? 13 : null,
+                    height: isAndroid ? 1.5 : null,
                   ),
                 ),
               ],
