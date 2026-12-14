@@ -1076,159 +1076,278 @@ pub fn check_software_update() {
     }
 }
 
-pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String> {
-    let url = url::Url::parse(update_url)?;
-    if url.scheme() != "https" || url.host_str() != Some("github.com") {
-        bail!(
-            "Update URL is not a GitHub HTTPS release URL: {}",
-            update_url
-        );
-    }
-    if url_has_explicit_port(update_url)
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        bail!(
-            "Update URL must not contain credentials or an explicit port: {}",
-            update_url
-        );
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        bail!(
-            "Update URL must not contain query or fragment: {}",
-            update_url
-        );
-    }
+/// 本项目自己的发版仓库。上游的 `api.rustdesk.com/version/latest` 不能用了：
+/// 它返回的是官方 RustDesk 的版本号（1.5.x），拿它跟本项目的 1.0.0 比，
+/// 会一直判定"有新版本"，然后把用户引去装官方版，等于自我替换。
+const UPDATE_REPO: &str = "1474282816/rustdesk_horizon";
 
-    let Some(segments) = url.path_segments() else {
-        bail!("Update URL has no path: {}", update_url);
+/// 更新源配置项名。
+///
+/// 为什么不放进 hbb_common::config::keys：那是 git submodule，
+/// 指向 Rwanbt/hbb_common，我们没有推送权限。放本地常量效果一样。
+pub const OPTION_UPDATE_SOURCE: &str = "update-source";
+
+/// GitHub API 的反代前缀。auto 模式下全部并发测速，谁先成功用谁。
+///
+/// 单点不可靠：api.github.com 国内经常连不上或被限流（匿名 60 次/小时/IP），
+/// 每个镜像在不同网络下表现也不一样，所以不做“直连优先、失败再换”，
+/// 而是同时发出请求，取最早返回成功的那个（等价于测速取最快）。
+/// 可选的镜像源：key 是界面下拉框里存的值（也用域名本身，便于识别），value 是前缀。
+///
+/// 这里同时是界面选项、更新检查、安装包下载的唯一来源，避免三处列表写不一致。
+pub(crate) const UPDATE_MIRRORS: &[(&str, &str)] = &[
+    ("gh-proxy.com", "https://gh-proxy.com/"),
+    ("ghproxy.net", "https://ghproxy.net/"),
+    ("ghfast.top", "https://ghfast.top/"),
+    ("gh.llkk.cc", "https://gh.llkk.cc/"),
+    ("github.moeyy.xyz", "https://github.moeyy.xyz/"),
+    ("ghproxy.cc", "https://ghproxy.cc/"),
+    ("gh-proxy.net", "https://gh-proxy.net/"),
+];
+
+/// 把配置里的更新源 key 解析成镜像前缀；直连 / auto / 旧 key 返回 None。
+///
+/// 兼容 1.0.9 之前保存的 `ghproxy` / `mirror`，升级后不会掉回 auto。
+pub(crate) fn update_mirror_prefix(key: &str) -> Option<&'static str> {
+    let key = match key {
+        "ghproxy" => "gh-proxy.com",
+        "mirror" => "ghproxy.net",
+        other => other,
     };
-    let segments = segments.collect::<Vec<_>>();
-    let release_id = match segments.as_slice() {
-        ["rustdesk", "rustdesk", "releases", "tag", release_id] => *release_id,
-        ["rustdesk", "rustdesk", "releases", "tag", release_id, ""] => *release_id,
-        _ => bail!(
-            "Update URL is not a RustDesk release tag URL: {}",
-            update_url
-        ),
-    };
-    if release_id.is_empty()
-        || release_id == "."
-        || release_id == ".."
-        || release_id.contains([' ', '/', '\\', '?', '#'])
-        || release_id.contains('%')
-    {
-        bail!("Update URL has no release id: {}", update_url);
+    UPDATE_MIRRORS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, prefix)| *prefix)
+}
+
+/// 最近一次测速胜出的镜像前缀（直连为 None）。
+///
+/// 下载安装包时把它排到最前面，避免又去试一堆连不上的源。
+static PREFERRED_UPDATE_PREFIX: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn preferred_update_prefix() -> Option<String> {
+    PREFERRED_UPDATE_PREFIX
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.clone()))
+}
+
+fn set_preferred_update_prefix(prefix: Option<String>) {
+    let m = PREFERRED_UPDATE_PREFIX.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut g) = m.lock() {
+        *g = prefix;
     }
-    Ok(release_id.to_owned())
 }
 
-pub(crate) fn url_has_explicit_port(raw_url: &str) -> bool {
-    let Some((_, rest)) = raw_url.split_once("://") else {
-        return false;
-    };
-    let authority = rest
-        .split(|c| matches!(c, '/' | '?' | '#'))
-        .next()
-        .unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    host_port.rsplit_once(':').is_some()
-}
-
-pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<String> {
-    let display_version = release_id.strip_prefix('v').unwrap_or(release_id);
-    let segments = display_version.split('.').collect::<Vec<_>>();
-    if segments.len() != 3
-        || segments.iter().any(|segment| {
-            segment.is_empty()
-                || !segment.chars().all(|c| c.is_ascii_digit())
-                || segment.parse::<u16>().is_err()
-        })
-    {
-        bail!("Release id is not a stable display version: {}", release_id);
-    }
-    if get_version_number(display_version) <= 0 {
-        bail!("Release id has invalid display version: {}", release_id);
-    }
-    Ok(display_version.to_owned())
-}
-
-fn clear_software_update_url() {
-    let mut update_url = SOFTWARE_UPDATE_URL.lock().unwrap();
-    *update_url = String::new();
-}
-
-fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
-    let resp: hbb_common::VersionCheckResponse = serde_json::from_slice(&bytes)?;
-    let response_url = resp.url;
-    let release_id = release_id_from_update_url(&response_url)?;
-    let latest_release_version = display_version_from_release_id(&release_id)?;
-
-    if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
-        #[cfg(feature = "flutter")]
-        {
-            let mut m = HashMap::new();
-            m.insert("name", "check_software_update_finish");
-            m.insert("url", &response_url);
-            if let Ok(data) = serde_json::to_string(&m) {
-                let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
-            }
-        }
-        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
+/// 从一个更新源 URL 里取出镜像前缀；直连返回 None。
+fn update_prefix_of(url: &str) -> Option<String> {
+    let (prefix, _) = url.split_once("https://api.github.com")?;
+    if prefix.is_empty() {
+        None
     } else {
-        clear_software_update_url();
+        Some(prefix.to_string())
     }
-    Ok(())
 }
 
-// No need to check `danger_accept_invalid_cert` for now.
-// Because the url is always `https://api.rustdesk.com/version/latest`.
-#[tokio::main(flavor = "current_thread")]
-pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    let (request, url) =
-        hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
+fn update_source_candidates() -> Vec<String> {
+    let api = format!("/repos/{UPDATE_REPO}/releases/latest");
+    let source = LocalConfig::get_option(OPTION_UPDATE_SOURCE);
+    // 用户指定了直连
+    if source == "github" {
+        return vec![format!("https://api.github.com{api}")];
+    }
+    // 用户指定了某一个镜像
+    if let Some(prefix) = update_mirror_prefix(&source) {
+        return vec![format!("{prefix}https://api.github.com{api}")];
+    }
+    // auto / 空 / 未知值：并发测速，取最快的成功响应
+    let mut urls = vec![format!("https://api.github.com{api}")];
+    for (_, prefix) in UPDATE_MIRRORS {
+        urls.push(format!("{prefix}https://api.github.com{api}"));
+    }
+    urls
+}
+
+/// 拉取一个更新源，成功返回 (tag, html_url)。
+async fn fetch_update_source(url: &str) -> hbb_common::ResultType<(String, String)> {
     let proxy_conf = Config::get_socks();
-    let tls_url = get_url_for_tls(&url, &proxy_conf);
+    let tls_url = get_url_for_tls(url, &proxy_conf);
     let tls_type = get_cached_tls_type(tls_url);
     let is_tls_not_cached = tls_type.is_none();
     let tls_type = tls_type.unwrap_or(TlsType::Rustls);
     let client = create_http_client_async(tls_type, false);
-    let latest_release_response: ResultType<_> = match client.post(&url).json(&request).send().await
-    {
-        Ok(resp) => Ok((tls_type, resp)),
+    // GitHub 要求带 User-Agent，否则直接 403
+    let build = || {
+        client
+            .get(url)
+            .header(reqwest::header::USER_AGENT, "fulldesk-update-check")
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+    };
+    let resp = match build().send().await {
+        Ok(resp) => {
+            upsert_tls_cache(tls_url, tls_type, false);
+            resp
+        }
         Err(err) => {
             if is_tls_not_cached && err.is_request() {
                 let tls_type = TlsType::NativeTls;
                 let client = create_http_client_async(tls_type, false);
-                match client.post(&url).json(&request).send().await {
-                    Ok(resp) => Ok((tls_type, resp)),
-                    Err(err) => Err(err.into()),
-                }
+                let resp = client
+                    .get(url)
+                    .header(reqwest::header::USER_AGENT, "fulldesk-update-check")
+                    .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+                    .send()
+                    .await?;
+                upsert_tls_cache(tls_url, tls_type, false);
+                resp
             } else {
-                Err(err.into())
+                return Err(err.into());
             }
         }
     };
-    let response_bytes = match latest_release_response {
-        Ok((used_tls_type, response)) => {
-            upsert_tls_cache(tls_url, used_tls_type, false);
-            let status = response.status();
-            if !status.is_success() {
-                Err(anyhow!(
-                    "Software update check failed with HTTP status: {status}"
-                ))
-            } else {
-                response.bytes().await.map_err(|err| err.into())
-            }
-        }
-        Err(err) => Err(err),
-    };
-    let result = response_bytes.and_then(process_software_update_check_response);
-    if result.is_err() {
-        clear_software_update_url();
+    if !resp.status().is_success() {
+        bail!("update source returned {}", resp.status());
     }
-    result
+    let bytes = resp.bytes().await?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes)?;
+    // GitHub 的 tag 通常是 v1.0.1，get_version_number 不认 v 前缀（会解析成 10），
+    // 必须去掉，否则永远判不出新版本。
+    let tag = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim_start_matches('v')
+        .to_string();
+    let html_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if tag.is_empty() || html_url.is_empty() {
+        bail!("unexpected release payload");
+    }
+    Ok((tag, html_url))
+}
+
+/// 并发请求所有候选更新源，返回最早成功的那一个（等价于测速取最快）。
+///
+/// 不再“直连优先、失败再换”：每条请求同时发出，谁先返回成功就用谁；
+/// 失败的源只记日志，不阻塞其它源。整体最多等 8 秒。
+async fn fetch_fastest_update_source(
+    urls: Vec<String>,
+) -> hbb_common::ResultType<(String, String, String)> {
+    if urls.len() == 1 {
+        let url = urls.into_iter().next().unwrap_or_default();
+        let (tag, html_url) = fetch_update_source(&url).await?;
+        return Ok((tag, html_url, url));
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(
+        String,
+        hbb_common::ResultType<(String, String)>,
+    )>(urls.len());
+    for url in urls {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let res = fetch_update_source(&url).await;
+            let _ = tx.send((url, res)).await;
+        });
+    }
+    drop(tx);
+    let deadline = tokio::time::sleep(std::time::Duration::from_secs(8));
+    tokio::pin!(deadline);
+    let mut last_err: Option<hbb_common::anyhow::Error> = None;
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            item = rx.recv() => {
+                match item {
+                    Some((url, Ok((tag, html_url)))) => {
+                        log::info!("fastest update source: {}", url);
+                        return Ok((tag, html_url, url));
+                    }
+                    Some((url, Err(e))) => {
+                        log::warn!("update source failed: {} : {}", url, e);
+                        last_err = Some(e);
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("no update source reachable")))
+}
+
+/// 检查更新。
+///
+/// `manual = true` 表示用户手动点的按钮，无论结果如何都要回传事件
+/// （有新版本 / 已是最新 / 检查失败）；`false` 是启动时自动检查，
+/// 只在发现新版本时回传，避免开机弹一堆提示。
+#[tokio::main(flavor = "current_thread")]
+pub async fn do_check_software_update_ext(manual: bool) -> hbb_common::ResultType<()> {
+    // auto 模式下所有候选源并发测速，取最快返回成功的那个
+    let (tag, html_url, source_url) =
+        match fetch_fastest_update_source(update_source_candidates()).await {
+            Ok(v) => v,
+            Err(e) => {
+                if manual {
+                    push_update_event("error", "", &e.to_string(), "");
+                }
+                return Err(e);
+            }
+        };
+    set_preferred_update_prefix(update_prefix_of(&source_url));
+    log::info!("update source chosen: {} -> {}", source_url, tag);
+
+    if get_version_number(&tag) > get_version_number(crate::VERSION) {
+        push_update_event("update", &html_url, "", &tag);
+        log::info!("new version available: {}", tag);
+        *SOFTWARE_UPDATE_URL.lock().unwrap() = html_url;
+    } else {
+        if manual {
+            push_update_event("latest", "", "", &tag);
+        }
+        *SOFTWARE_UPDATE_URL.lock().unwrap() = "".to_string();
+    }
+    Ok(())
+}
+
+pub fn do_check_software_update() -> hbb_common::ResultType<()> {
+    do_check_software_update_ext(false)
+}
+
+/// 用户点"检查更新"按钮时调用。
+///
+/// 和 `check_software_update`（启动时检查）的区别：那个受
+/// `enable-check-update` 开关控制，手动按钮不应该被开关挡住。
+/// 两者都走后台线程 + 事件回传，不做同步调用 —— 检查要连三个源，
+/// 国内直连 GitHub 失败时单次能卡十几秒，同步调用会把 UI 冻住。
+pub fn check_software_update_manual() {
+    if is_custom_client() {
+        return;
+    }
+    std::thread::spawn(move || allow_err!(do_check_software_update_ext(true)));
+}
+
+/// 把检查结果推给 Flutter。
+///
+/// status: update(有新版本) / latest(已是最新) / error(检查失败)
+fn push_update_event(status: &str, url: &str, message: &str, version: &str) {
+    #[cfg(feature = "flutter")]
+    {
+        let mut m = HashMap::new();
+        m.insert("name", "check_software_update_finish");
+        m.insert("status", status);
+        m.insert("url", url);
+        m.insert("message", message);
+        m.insert("version", version);
+        if let Ok(data) = serde_json::to_string(&m) {
+            let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
+        }
+    }
+    #[cfg(not(feature = "flutter"))]
+    {
+        let _ = (status, url, message, version);
+    }
 }
 
 #[inline]
@@ -1301,6 +1420,12 @@ fn get_api_server_(api: String, custom: String) -> String {
         }
     }
     if !api.is_empty() {
+        // 用户可能只填了域名（例如 rustdesk-api.example.com），
+        // 这里补全 https://，避免请求库拿到非法 URL。
+        // 其它入口（扫码导入、配置文件）也走这里，一并兜底。
+        if !api.starts_with("http://") && !api.starts_with("https://") {
+            return format!("https://{}", api);
+        }
         return api.to_owned();
     }
     let s0 = get_custom_rendezvous_server(custom);

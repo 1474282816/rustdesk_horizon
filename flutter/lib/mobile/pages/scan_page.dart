@@ -10,6 +10,7 @@ import 'package:zxing2/qrcode.dart';
 import '../../common.dart';
 import '../../models/platform_model.dart';
 import '../widgets/dialog.dart';
+import '../widgets/uu_mobile.dart';
 
 class ScanPage extends StatefulWidget {
   @override
@@ -35,14 +36,40 @@ class _ScanPageState extends State<ScanPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Scan QR'),
+        title: Text(translate('Scan QR')),
         actions: [
           _buildImagePickerButton(),
           _buildFlashToggleButton(),
           _buildCameraSwitchButton(),
         ],
       ),
-      body: _buildQrView(context),
+      body: Stack(
+        children: [
+          Positioned.fill(child: _buildQrView(context)),
+          Positioned(
+            left: 24,
+            right: 24,
+            bottom: 40,
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: UuMobileColors.darkSurface.withOpacity(0.82),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: UuMobileColors.darkBorder),
+              ),
+              child: Text(
+                translate('Place the QR code inside the frame'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: UuMobileColors.darkText,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -55,10 +82,10 @@ class _ScanPageState extends State<ScanPage> {
       key: qrKey,
       onQRViewCreated: _onQRViewCreated,
       overlay: QrScannerOverlayShape(
-        borderColor: Colors.red,
-        borderRadius: 10,
-        borderLength: 30,
-        borderWidth: 10,
+        borderColor: UuMobileColors.primary,
+        borderRadius: 16,
+        borderLength: 26,
+        borderWidth: 4,
         cutOutSize: scanArea,
       ),
       onPermissionSet: (ctrl, p) => _onPermissionSet(context, ctrl, p),

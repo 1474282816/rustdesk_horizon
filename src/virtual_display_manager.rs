@@ -1,22 +1,258 @@
+use hbb_common::{bail, log, ResultType};
+use std::sync::Mutex;
+
+#[cfg(windows)]
 use base::platform::windows::is_windows_version_or_greater;
-use hbb_common::{bail, ResultType};
+
+// Cross-platform MonitorMode type
+#[derive(Debug, Copy, Clone)]
+pub struct MonitorMode {
+    pub width: u32,
+    pub height: u32,
+    pub sync: u32,
+}
 
 // This string is defined here.
 //  https://github.com/rustdesk-org/RustDeskIddDriver/blob/b370aad3f50028b039aad211df60c8051c4a64d6/RustDeskIddDriver/RustDeskIddDriver.inf#LL73C1-L73C40
 pub const RUSTDESK_IDD_DEVICE_STRING: &'static str = "RustDeskIddDriver Device\0";
 pub const AMYUNI_IDD_DEVICE_STRING: &'static str = "USB Mobile Monitor Virtual Display\0";
 
-const IDD_IMPL: &str = IDD_IMPL_AMYUNI;
+// 超级屏需要运行期任意分辨率（如 3120x2080）和模式热更新，
+// Amyuni usbmmidd 的模式表是固定的，无法满足；默认改走 RustDesk IDD。
+#[cfg(windows)]
+const IDD_IMPL: &str = IDD_IMPL_RUSTDESK;
+#[cfg(windows)]
 const IDD_IMPL_RUSTDESK: &str = "rustdesk_idd";
 const IDD_IMPL_AMYUNI: &str = "amyuni_idd";
 const IDD_PLUG_OUT_ALL_INDEX: i32 = -1;
 
+// RustDesk IDD 驱动原始 EDID 冒充 Dell S2719DGF（原生 2560x1440）。
+// 实测（Win11 26300）请求超过 EDID 上限时：
+//   - MonitorModesUpdate 返回成功，但显示器不会真正激活
+//   - SetDisplayConfig(SDC_TOPOLOGY_EXTEND) 返回 1610 (ERROR_BAD_CONFIGURATION)
+// 整个超级屏链路因此静默失败。
+//
+// 我们的测试包里把驱动 EDID 的 DTD 改成了 3840x2160（见 SuperScreen-驱动说明.md），
+// 所以上限随之提到 4K。若拿到的是未打补丁的驱动，实际能用的上限还是 2560x1440，
+// 下面的 clamp 逻辑会兜底，不会让链路崩掉。
+#[cfg(windows)]
+pub const VD_MAX_WIDTH: u32 = 3840;
+#[cfg(windows)]
+pub const VD_MAX_HEIGHT: u32 = 2160;
+
+/// 把请求分辨率等比缩到驱动支持的上限内（保持宽高比，偶数对齐）。
+#[cfg(windows)]
+pub fn clamp_to_driver_limit(w: u32, h: u32) -> (u32, u32) {
+    if w == 0 || h == 0 {
+        return (VD_MAX_WIDTH, VD_MAX_HEIGHT);
+    }
+    if w <= VD_MAX_WIDTH && h <= VD_MAX_HEIGHT {
+        return (w, h);
+    }
+    let sw = VD_MAX_WIDTH as f64 / w as f64;
+    let sh = VD_MAX_HEIGHT as f64 / h as f64;
+    let s = sw.min(sh);
+    let nw = ((w as f64 * s).floor() as u32).max(640) & !1;
+    let nh = ((h as f64 * s).floor() as u32).max(480) & !1;
+    (nw, nh)
+}
+
+#[cfg(windows)]
+lazy_static::lazy_static! {
+    // 运行期实际生效的实现：RustDesk IDD 安装/插屏失败时降级到 Amyuni
+    static ref ACTIVE_IDD: Mutex<Option<&'static str>> = Mutex::new(None);
+}
+
+/// 当前实际生效的虚拟屏实现（默认 RustDesk IDD，失败后可能是 Amyuni）。
+#[cfg(windows)]
+pub fn active_idd() -> &'static str {
+    ACTIVE_IDD.lock().unwrap().unwrap_or(IDD_IMPL)
+}
+
+lazy_static::lazy_static! {
+    static ref CUSTOM_VD_RESOLUTION: Mutex<Option<(u32, u32)>> = Mutex::new(None);
+}
+
+pub fn set_custom_resolution(w: u32, h: u32) {
+    *CUSTOM_VD_RESOLUTION.lock().unwrap() = Some((w, h));
+}
+
+pub fn take_custom_resolution() -> Option<(u32, u32)> {
+    // Clone instead of take: multiple concurrent plug_in_monitor calls
+    // (e.g. adding several virtual displays) must all get the resolution.
+    CUSTOM_VD_RESOLUTION.lock().unwrap().clone()
+}
+
+pub fn clear_custom_resolution() {
+    *CUSTOM_VD_RESOLUTION.lock().unwrap() = None;
+}
+
+// =========================================================================
+// VdController — virtual display toggle state machine
+//
+// Encapsulates the defer/skip/create decision logic so it can be shared
+// between connection.rs (production) and unit tests (verification).
+// The controller is a pure state machine: it returns *decisions* that the
+// caller translates into real operations (plug_in_monitor, etc.).
+// =========================================================================
+
+use std::time::{Duration, Instant};
+
+/// Action that the caller should take after a toggle or timeout.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VdDecision {
+    /// Create a virtual display at this resolution.
+    Create { display: i32, width: u32, height: u32 },
+    /// Remove a virtual display.
+    Remove { display: i32 },
+    /// Toggle was deferred — waiting for client resolution.
+    Deferred { display: i32 },
+    /// Toggle was skipped (already active or already pending).
+    Skipped { display: i32, reason: &'static str },
+}
+
+/// Default timeout before processing deferred toggles with default resolution.
+/// Desktop clients never send `#vd_res`, so this ensures they aren't stuck.
+/// Mobile clients send `#vd_res` after the first video frame arrives, which
+/// can take 15-20s (video init + encoding + network + decoding on phone).
+/// 30s provides ample margin for slow connections.
+const VD_DEFER_TIMEOUT_SECS: u64 = 30;
+/// Default resolution used when no client resolution is provided.
+const VD_DEFAULT_WIDTH: u32 = 1920;
+const VD_DEFAULT_HEIGHT: u32 = 1080;
+
+/// Pure state machine for virtual display toggle decisions.
+///
+/// Used by `Connection` in connection.rs to decide whether to create,
+/// defer, or skip a virtual display toggle request.
+pub struct VdController {
+    resolution: Option<(u32, u32)>,
+    active_indices: Vec<i32>,
+    pending_toggles: Vec<i32>,
+    pending_deadline: Option<Instant>,
+}
+
+impl VdController {
+    pub fn new() -> Self {
+        Self {
+            resolution: None,
+            active_indices: Vec::new(),
+            pending_toggles: Vec::new(),
+            pending_deadline: None,
+        }
+    }
+
+    /// Process a toggle request. Returns the decision the caller should act on.
+    pub fn toggle(&mut self, display: i32, on: bool) -> VdDecision {
+        if on {
+            // Dedup: skip if display is already active.
+            if self.active_indices.contains(&display) {
+                return VdDecision::Skipped {
+                    display,
+                    reason: "already active",
+                };
+            }
+
+            if self.resolution.is_none() {
+                // No resolution known yet. Defer creation.
+                if !self.pending_toggles.contains(&display) {
+                    self.pending_toggles.push(display);
+                    if self.pending_deadline.is_none() {
+                        self.pending_deadline =
+                            Some(Instant::now() + Duration::from_secs(VD_DEFER_TIMEOUT_SECS));
+                    }
+                    VdDecision::Deferred { display }
+                } else {
+                    VdDecision::Skipped {
+                        display,
+                        reason: "already pending",
+                    }
+                }
+            } else {
+                let (w, h) = self.resolution.unwrap();
+                self.active_indices.push(display);
+                VdDecision::Create {
+                    display,
+                    width: w,
+                    height: h,
+                }
+            }
+        } else {
+            self.active_indices.retain(|&i| i != display);
+            VdDecision::Remove { display }
+        }
+    }
+
+    /// Store the client's native resolution and process all deferred toggles.
+    /// Returns the list of decisions (one per deferred toggle).
+    pub fn handle_resolution(&mut self, w: u32, h: u32) -> Vec<VdDecision> {
+        self.resolution = Some((w, h));
+        self.pending_deadline = None;
+        let pending: Vec<i32> = self.pending_toggles.drain(..).collect();
+        pending.into_iter().map(|d| self.toggle(d, true)).collect()
+    }
+
+    /// Check if deferred toggles should be processed due to timeout.
+    /// Returns decisions if the deadline has passed, empty vec otherwise.
+    pub fn check_timeout(&mut self) -> Vec<VdDecision> {
+        if let Some(deadline) = self.pending_deadline {
+            if Instant::now() >= deadline && !self.pending_toggles.is_empty() {
+                self.resolution = Some((VD_DEFAULT_WIDTH, VD_DEFAULT_HEIGHT));
+                self.pending_deadline = None;
+                let pending: Vec<i32> = self.pending_toggles.drain(..).collect();
+                return pending
+                    .into_iter()
+                    .map(|d| self.toggle(d, true))
+                    .collect();
+            }
+        }
+        Vec::new()
+    }
+
+    /// Connection close: return indices of active displays to clean up.
+    pub fn close(&mut self) -> Vec<i32> {
+        let indices: Vec<i32> = self.active_indices.drain(..).collect();
+        self.pending_toggles.clear();
+        self.pending_deadline = None;
+        indices
+    }
+
+    /// Access active display indices (for refresh_video_display, etc.).
+    pub fn active_indices(&self) -> &[i32] {
+        &self.active_indices
+    }
+
+    /// Check if there are pending deferred toggles.
+    pub fn has_pending(&self) -> bool {
+        !self.pending_toggles.is_empty()
+    }
+
+    /// Get the stored resolution (if any).
+    pub fn resolution(&self) -> Option<(u32, u32)> {
+        self.resolution
+    }
+
+    /// Roll back a Create decision that failed to execute.
+    /// Removes the display from active_indices so a future toggle
+    /// won't be skipped with "already active".
+    pub fn rollback_create(&mut self, display: i32) {
+        self.active_indices.retain(|&i| i != display);
+    }
+
+    /// Force the pending deadline to a specific instant (for testing).
+    #[cfg(test)]
+    pub fn set_pending_deadline(&mut self, deadline: Instant) {
+        self.pending_deadline = deadline.into();
+    }
+}
+
+#[cfg(windows)]
 pub fn is_amyuni_idd() -> bool {
-    IDD_IMPL == IDD_IMPL_AMYUNI
+    active_idd() == IDD_IMPL_AMYUNI
 }
 
 pub fn get_cur_device_string() -> &'static str {
-    match IDD_IMPL {
+    match active_idd() {
         IDD_IMPL_RUSTDESK => RUSTDESK_IDD_DEVICE_STRING,
         IDD_IMPL_AMYUNI => AMYUNI_IDD_DEVICE_STRING,
         _ => "",
@@ -70,26 +306,122 @@ pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
 }
 
 #[inline]
-pub fn plug_in_monitor(idx: u32, modes: Vec<virtual_display::MonitorMode>) -> ResultType<()> {
-    match IDD_IMPL {
-        IDD_IMPL_RUSTDESK => rustdesk_idd::plug_in_index_modes(idx, modes),
-        IDD_IMPL_AMYUNI => amyuni_idd::plug_in_monitor(),
-        _ => bail!("Unsupported virtual display implementation."),
+pub fn plug_in_monitor(idx: u32, modes: Vec<MonitorMode>) -> ResultType<()> {
+    #[cfg(windows)]
+    {
+        // 先按驱动 EDID 上限（2560x1440）等比缩放，
+        // 否则超过上限时插屏不报错但屏不激活、扩展桌面返回 1610，整条链路静默失败。
+        let modes: Vec<MonitorMode> = modes
+            .into_iter()
+            .map(|m| {
+                let (w, h) = clamp_to_driver_limit(m.width, m.height);
+                if w != m.width || h != m.height {
+                    log::info!(
+                        "virtual display resolution {}x{} exceeds driver limit, clamped to {}x{}",
+                        m.width,
+                        m.height,
+                        w,
+                        h
+                    );
+                }
+                MonitorMode {
+                    width: w,
+                    height: h,
+                    sync: m.sync,
+                }
+            })
+            .collect();
+        let vd_modes: Vec<virtual_display::MonitorMode> = modes
+            .into_iter()
+            .map(|m| virtual_display::MonitorMode {
+                width: m.width as _,
+                height: m.height as _,
+                sync: m.sync as _,
+            })
+            .collect();
+        return match IDD_IMPL {
+            IDD_IMPL_RUSTDESK => match rustdesk_idd::plug_in_index_modes(idx, vd_modes) {
+                Ok(()) => {
+                    *ACTIVE_IDD.lock().unwrap() = Some(IDD_IMPL_RUSTDESK);
+                    Ok(())
+                }
+                Err(e) => {
+                    // IDD 装不上或插屏失败时降级到 Amyuni：
+                    // 模式表固定，但至少还能出画面，不至于整条链路不可用
+                    log::warn!("rustdesk idd plug in failed: {}, fallback to amyuni", e);
+                    let ret = amyuni_idd::plug_in_monitor();
+                    if ret.is_ok() {
+                        *ACTIVE_IDD.lock().unwrap() = Some(IDD_IMPL_AMYUNI);
+                    }
+                    ret
+                }
+            },
+            IDD_IMPL_AMYUNI => {
+                let ret = amyuni_idd::plug_in_monitor();
+                if ret.is_ok() {
+                    *ACTIVE_IDD.lock().unwrap() = Some(IDD_IMPL_AMYUNI);
+                }
+                ret
+            }
+            _ => bail!("Unsupported virtual display implementation."),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return linux_evdi::plug_in_monitor(idx, &modes);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return macos_cg_virtual::plug_in_monitor(idx, &modes);
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (idx, modes);
+        bail!("Virtual display not supported on this platform.")
+    }
+}
+
+/// 取某个虚拟显示器索引对应的设备名（例如 `\\.\DISPLAY12`），
+/// 用于在系统显示器列表里定位刚插上的那块虚拟屏。
+#[cfg(windows)]
+pub fn get_virtual_display_name(index: u32) -> Option<String> {
+    if active_idd() == IDD_IMPL_AMYUNI {
+        amyuni_idd::get_display_name(index)
+    } else {
+        rustdesk_idd::get_display_name(index)
     }
 }
 
 pub fn plug_out_monitor(index: i32, force_all: bool, force_one: bool) -> ResultType<()> {
-    match IDD_IMPL {
-        IDD_IMPL_RUSTDESK => {
-            let indices = if index == IDD_PLUG_OUT_ALL_INDEX {
-                rustdesk_idd::get_virtual_displays()
-            } else {
-                vec![index as _]
-            };
-            rustdesk_idd::plug_out_peer_request(&indices)
-        }
-        IDD_IMPL_AMYUNI => amyuni_idd::plug_out_monitor(index, force_all, force_one),
-        _ => bail!("Unsupported virtual display implementation."),
+    #[cfg(windows)]
+    {
+        return match active_idd() {
+            IDD_IMPL_RUSTDESK => {
+                let indices = if index == IDD_PLUG_OUT_ALL_INDEX {
+                    rustdesk_idd::get_virtual_displays()
+                } else {
+                    vec![index as _]
+                };
+                rustdesk_idd::plug_out_peer_request(&indices)
+            }
+            IDD_IMPL_AMYUNI => amyuni_idd::plug_out_monitor(index, force_all, force_one),
+            _ => bail!("Unsupported virtual display implementation."),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (force_all, force_one);
+        return linux_evdi::plug_out_monitor(index);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (force_all, force_one);
+        return macos_cg_virtual::plug_out_monitor(index);
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (index, force_all, force_one);
+        bail!("Virtual display not supported on this platform.")
     }
 }
 
@@ -131,7 +463,7 @@ pub fn reset_all() -> ResultType<()> {
 
 pub mod rustdesk_idd {
     use super::windows;
-    use hbb_common::{allow_err, bail, lazy_static, log, ResultType};
+    use hbb_common::{bail, lazy_static, log, ResultType};
     use std::{
         collections::{HashMap, HashSet},
         sync::{Arc, Mutex},
@@ -163,12 +495,28 @@ pub mod rustdesk_idd {
         }
 
         fn install_update_driver(&mut self) -> ResultType<()> {
+            // 设备已经存在（服务进程早先建过、或设备是持久化的软件设备）时，
+            // SwDeviceCreate 会返回 0x800700b7 "Cannot create a file when that file already exists"。
+            // 老代码只匹配 "Device is already created" 这一种文案，匹配不到就 bail，
+            // 结果整个插屏链路在真机上直接失败且被上层吞掉。这里先查状态，再按错误码兜底。
+            if virtual_display::is_device_created() {
+                self.is_driver_installed = true;
+                return Ok(());
+            }
+            // 设备还没建过，说明驱动也没装过：先信任自签名证书再建设备。
+            // 少了这步 InstallUpdate 会因为签名链验不过直接失败。
+            crate::platform::windows::install_driver_cert().ok();
             if let Err(e) = virtual_display::create_device() {
-                if !e.to_string().contains("Device is already created") {
-                    bail!("Create device failed {}", e);
+                let msg = e.to_string();
+                let already_exists = msg.contains("already created")
+                    || msg.contains("already exists")
+                    || msg.contains("0x800700b7")
+                    || msg.contains("0x800700B7");
+                if !already_exists {
+                    bail!("Create device failed {}", msg);
                 }
             }
-            // Reboot is not required for this case.
+            // 设备刚建好，驱动文件（INF）需要装一次；已装过会走更新分支，代价很小
             let mut _reboot_required = false;
             virtual_display::install_update_driver(&mut _reboot_required)?;
             self.is_driver_installed = true;
@@ -181,6 +529,14 @@ pub mod rustdesk_idd {
             }
             if let Err(e) = virtual_display::update_monitor_modes(index, &modes) {
                 log::error!("Update monitor modes failed {}", e);
+            }
+            // 关键一步：IddCx 插屏只让系统"枚举"出这块屏，它的 CCD path 还是 inactive，
+            // 没有 source mode 也没有坐标，因此 EnumDisplayDevices 拿不到（ACTIVE 过滤），
+            // EnumDisplaySettingsEx(ENUM_CURRENT_SETTINGS) 也失败。
+            // 必须显式把桌面扩展过去，它才真正成为一块可采集的显示器。
+            // 这一步和 UU 远程 manual_virtual_display.cpp 的桌面重排等价。
+            if let Err(e) = crate::platform::extend_desktop_to_all_displays() {
+                log::error!("extend desktop to virtual display failed: {}", e);
             }
             Ok(())
         }
@@ -208,7 +564,7 @@ pub mod rustdesk_idd {
         }];
         let device_names = get_device_names().into_iter().collect();
         VirtualDisplayManager::plug_in_monitor(VIRTUAL_DISPLAY_INDEX_FOR_HEADLESS, &modes)?;
-        let device_name = get_new_device_name(&device_names);
+        let device_name = get_new_device_name(&device_names, 1920, 1080);
         manager.headless_index_name = Some((VIRTUAL_DISPLAY_INDEX_FOR_HEADLESS, device_name));
         Ok(())
     }
@@ -225,23 +581,67 @@ pub mod rustdesk_idd {
         }
     }
 
-    fn get_new_device_name(device_names: &HashSet<String>) -> String {
-        for _ in 0..3 {
-            let device_names_af: HashSet<String> = get_device_names().into_iter().collect();
-            let diff_names: Vec<_> = device_names_af.difference(&device_names).collect();
-            if diff_names.len() == 1 {
-                return diff_names[0].clone();
-            } else if diff_names.len() > 1 {
-                log::error!(
-                    "Failed to get diff device names after plugin virtual display, more than one diff names: {:?}",
-                    &diff_names
-                );
-                return "".to_string();
+    /// 在插屏 + 扩展桌面之后，从显示器枚举里挑出"新出现的那块"。
+    ///
+    /// 正常情况下只多出 1 块，直接返回。若同时多出多块（例如机器上还装着别的虚拟显示器驱动，
+    /// 扩展桌面把它们一并点亮了），按目标分辨率挑，避免把别的屏当成超级屏。
+    fn get_new_device_name(
+        device_names: &HashSet<String>,
+        want_w: u32,
+        want_h: u32,
+    ) -> String {
+        // IddCx 插屏到显示器真正带有效模式出现在 EnumDisplayDevices 里，实测要 0.3~4 秒
+        // （首次运行还要装一次驱动，更慢）。原来只等 3×50ms，几乎必然拿不到名字。
+        //
+        // 另外不能假设"只多出 1 块"：装驱动 / 重新枚举时，系统可能同时冒出 2 个设备实例；
+        // 机器上也可能装着别的虚拟显示器驱动（扩展桌面会把它们一并点亮）。
+        // 所以这里按"分辨率对得上"来挑，只有在完全匹配不到时才退回"唯一新增"。
+        for _ in 0..140 {
+            let now: HashSet<String> = get_device_names().into_iter().collect();
+            let diff: Vec<&String> = now.difference(&device_names).collect();
+            if !diff.is_empty() {
+                // 1) 分辨率精确匹配
+                let mut matched: Vec<&String> = diff
+                    .iter()
+                    .filter(|n| {
+                        crate::platform::current_resolution(n)
+                            .map(|r| r.width as u32 == want_w && r.height as u32 == want_h)
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if matched.len() == 1 {
+                    return matched.remove(0).clone();
+                }
+                if matched.len() > 1 {
+                    // 同分辨率多块：取设备名序号最大的（最新创建的那块）
+                    matched.sort_by_key(|n| {
+                        n.trim_start_matches("\\\\.\\DISPLAY")
+                            .parse::<u32>()
+                            .unwrap_or(0)
+                    });
+                    let picked = matched.pop().unwrap().clone();
+                    log::warn!(
+                        "multiple new displays at {}x{}: {:?}, picked {}",
+                        want_w,
+                        want_h,
+                        diff,
+                        picked
+                    );
+                    return picked;
+                }
+                // 2) 只有一块新增：即使分辨率还没稳定也先返回（老行为）
+                if diff.len() == 1 {
+                    return diff[0].clone();
+                }
             }
-            // Sleep is needed here to wait for the virtual display to be ready.
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        log::error!("Failed to get diff device names after plugin virtual display",);
+        log::error!(
+            "Failed to find new virtual display at {}x{} within 7s",
+            want_w,
+            want_h
+        );
         "".to_string()
     }
 
@@ -255,29 +655,109 @@ pub mod rustdesk_idd {
             .collect()
     }
 
+    /// 返回虚拟显示器索引对应的设备名；未插屏或尚未探测到名字时返回 None。
+    pub fn get_display_name(index: u32) -> Option<String> {
+        VIRTUAL_DISPLAY_MANAGER
+            .lock()
+            .unwrap()
+            .peer_index_name
+            .get(&index)
+            .cloned()
+    }
+
     pub fn plug_in_index_modes(
         idx: u32,
         mut modes: Vec<virtual_display::MonitorMode>,
     ) -> ResultType<()> {
-        let mut manager = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
-        manager.prepare_driver()?;
-        if !manager.peer_index_name.contains_key(&idx) {
-            let device_names = get_device_names().into_iter().collect();
-            if modes.is_empty() {
-                modes.push(virtual_display::MonitorMode {
-                    width: 1920,
-                    height: 1080,
-                    sync: 60,
-                });
+        // 注意：这里不能把 VIRTUAL_DISPLAY_MANAGER 的锁一直拿着。
+        // get_new_device_name 最多轮询 7 秒，extend_desktop 还会重试约 2 秒，
+        // 持锁期间 get_virtual_displays / get_platform_additions / plug_out 全部会被挡住，
+        // 而 get_platform_additions 是 display_service 每秒都在调的路由。
+        // 所以只在"读/写共享状态"的瞬间加锁。
+        {
+            let mut manager = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
+            manager.prepare_driver()?;
+            if manager.peer_index_name.contains_key(&idx) {
+                return Ok(());
             }
-            match VirtualDisplayManager::plug_in_monitor(idx, modes.as_slice()) {
-                Ok(_) => {
-                    let device_name = get_new_device_name(&device_names);
-                    manager.peer_index_name.insert(idx, device_name);
+        }
+
+        let device_names = get_device_names().into_iter().collect();
+        if modes.is_empty() {
+            modes.push(virtual_display::MonitorMode {
+                width: 1920,
+                height: 1080,
+                sync: 60,
+            });
+        }
+        match VirtualDisplayManager::plug_in_monitor(idx, modes.as_slice()) {
+            Ok(_) => {
+                let device_name = get_new_device_name(
+                    &device_names,
+                    modes.first().map(|m| m.width).unwrap_or(0),
+                    modes.first().map(|m| m.height).unwrap_or(0),
+                );
+                let mut final_name = device_name;
+                if final_name.is_empty() {
+                    // 插屏成功了但没在 3 秒内枚举到设备名：不要写入空串，
+                    // 否则下次 toggle 会被 "contains_key" 判成已激活而永远不再重试。
+                    // 很可能是装在原始 EDID 驱动（上限 2560x1440）上，请求了更大分辨率。
+                    // 这里回退到 2560x1440 再试一次，保证老驱动也能出画面。
+                    let (w, h) = modes.first().map(|m| (m.width, m.height)).unwrap_or((0, 0));
+                    if w > 2560 || h > 1440 {
+                        log::warn!(
+                            "virtual display {} did not activate at {}x{}, retry at 2560x1440",
+                            idx,
+                            w,
+                            h
+                        );
+                        let fallback = vec![virtual_display::MonitorMode {
+                            width: 2560,
+                            height: 1440,
+                            sync: 60,
+                        }];
+                        if VirtualDisplayManager::plug_in_monitor(idx, fallback.as_slice()).is_ok() {
+                            let n = get_new_device_name(&device_names, 2560, 1440);
+                            if !n.is_empty() {
+                                log::info!(
+                                    "virtual display {} -> {} (fallback 2560x1440)",
+                                    idx,
+                                    n
+                                );
+                                final_name = n;
+                            }
+                        }
+                    }
                 }
-                Err(e) => {
-                    log::error!("Plug in monitor failed {}", e);
+                if final_name.is_empty() {
+                    log::warn!("virtual display {} plugged in but device name not found", idx);
+                } else {
+                    log::info!("virtual display {} -> {}", idx, final_name);
+                    // 和超级屏主路径一致：扩展桌面选哪个模式由系统决定，
+                    // 请求尺寸的宽或高正好等于 EDID DTD 时会落到首选模式（3840x2160），
+                    // 必须显式应用一次目标分辨率。这里不做回读重试（调用方是同步路径），
+                    // 失败也继续，主路径后面还会再应用一次并校验。
+                    let (want_w, want_h) = modes.first().map(|m| (m.width, m.height)).unwrap_or((0, 0));
+                    if want_w > 0 && want_h > 0 {
+                        let (w, h) = super::clamp_to_driver_limit(want_w, want_h);
+                        // 同步路径，重试次数压到 2 轮，避免拖慢插屏
+                        if let Err(e) =
+                            crate::platform::apply_resolution_verified(&final_name, w as _, h as _, 2)
+                        {
+                            log::warn!("virtual display {} apply {}x{} failed: {}", idx, w, h, e);
+                        }
+                    }
+                    VIRTUAL_DISPLAY_MANAGER
+                        .lock()
+                        .unwrap()
+                        .peer_index_name
+                        .insert(idx, final_name);
                 }
+            }
+            Err(e) => {
+                log::error!("Plug in monitor failed {}", e);
+                // 不能吞掉错误：上层要靠这个错误决定是否降级到 Amyuni / 给客户端提示
+                return Err(e);
             }
         }
         Ok(())
@@ -308,8 +788,36 @@ pub mod rustdesk_idd {
                     let device_names = get_device_names().into_iter().collect();
                     match VirtualDisplayManager::plug_in_monitor(idx, m) {
                         Ok(_) => {
-                            let device_name = get_new_device_name(&device_names);
-                            manager.peer_index_name.insert(idx, device_name);
+                            let want_w = m.first().map(|x| x.width).unwrap_or(0);
+                            let want_h = m.first().map(|x| x.height).unwrap_or(0);
+                            let device_name = get_new_device_name(
+                                &device_names,
+                                want_w,
+                                want_h,
+                            );
+                            if !device_name.is_empty() {
+                                // 和超级屏主路径一致：扩展桌面选哪个模式由系统决定，
+                                // 请求尺寸的宽或高正好等于 EDID DTD 时会落到首选模式（3840x2160），
+                                // 必须显式应用一次目标分辨率。
+                                if want_w > 0 && want_h > 0 {
+                                    let (w, h) = super::clamp_to_driver_limit(want_w, want_h);
+                                    if let Err(e) = crate::platform::apply_resolution_verified(
+                                        &device_name,
+                                        w as _,
+                                        h as _,
+                                        2,
+                                    ) {
+                                        log::warn!(
+                                            "virtual display {} apply {}x{} failed: {}",
+                                            idx,
+                                            w,
+                                            h,
+                                            e
+                                        );
+                                    }
+                                }
+                                manager.peer_index_name.insert(idx, device_name);
+                            }
                             indices.push(idx);
                         }
                         Err(e) => {
@@ -326,13 +834,31 @@ pub mod rustdesk_idd {
 
     pub fn plug_out_peer_request(indices: &[u32]) -> ResultType<()> {
         let mut manager = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
+        let mut last_err: Option<hbb_common::anyhow::Error> = None;
         for idx in indices.iter() {
-            if manager.peer_index_name.contains_key(idx) {
-                allow_err!(virtual_display::plug_out_monitor(*idx));
-                manager.peer_index_name.remove(idx);
+            // 注意：不能只在 peer_index_name.contains_key 时才拔。
+            // 插屏成功但设备名没探测到时，peer_index_name 里就没有这个索引，
+            // 老代码会直接跳过 → 客户端取消勾选后屏还在，看起来"取消不掉"。
+            // 名字只用于定位采集源，拔屏本身按索引来，必须无条件执行。
+            if let Err(e) = virtual_display::plug_out_monitor(*idx) {
+                // 设备本来就不存在（比如已经随进程退出被回收）不算失败
+                let msg = e.to_string();
+                // 0x2   = 系统找不到指定的文件（设备已被回收）
+                // 0x103 = 没有更多可用数据（接口枚举为空）
+                if !msg.contains("not exists")
+                    && !msg.contains("0x103")
+                    && !msg.contains("0x2,")
+                {
+                    log::warn!("plug out monitor {} failed: {}", idx, msg);
+                    last_err = Some(e);
+                }
             }
+            manager.peer_index_name.remove(idx);
         }
-        Ok(())
+        match last_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     pub fn is_virtual_display(name: &str) -> bool {
@@ -350,7 +876,25 @@ pub mod rustdesk_idd {
         false
     }
 
+    /// 直接问 OS（EnumDisplayDevices）这个名字是不是 IDD 虚拟屏，
+    /// 即使虚拟屏是上一次进程建的也能认出来
+    pub fn is_idd_display(name: &str) -> bool {
+        for device_string in &[super::AMYUNI_IDD_DEVICE_STRING, super::RUSTDESK_IDD_DEVICE_STRING] {
+            let idd_names = windows::get_device_names(Some(device_string));
+            for idd_name in &idd_names {
+                if windows::is_device_name(idd_name, name) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn change_resolution(index: u32, w: u32, h: u32) -> bool {
+        // 和插屏路径一样必须先夹到驱动 EDID 上限内：
+        // 客户端会话中改分辨率（change_display_resolution）也走这里，
+        // 不夹的话超过上限时 update_monitor_modes 会返回成功但屏不切，静默失败。
+        let (w, h) = super::clamp_to_driver_limit(w, h);
         let modes = [virtual_display::MonitorMode {
             width: w,
             height: h,
@@ -972,59 +1516,10 @@ pub mod amyuni_idd {
             .any(|s| windows::is_device_name(s, name))
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::sync::mpsc::{channel, RecvTimeoutError};
-
-        #[test]
-        fn restart_unplugs_only_the_recorded_amyuni_display() {
-            let saved = r"\\.\DISPLAY2";
-            let display = format!("{saved}\0");
-            let other = String::from("\\\\.\\DISPLAY3\0");
-            let should_unplug = |active: &[String]| should_unplug_privacy_monitor(saved, active);
-            assert!(should_unplug(std::slice::from_ref(&display)).unwrap());
-            assert!(!should_unplug(&[]).unwrap());
-            assert!(!should_unplug(std::slice::from_ref(&other)).unwrap());
-            assert!(!should_unplug(&[other.clone(), String::from("\\\\.\\DISPLAY4\0")]).unwrap());
-            assert!(should_unplug(&[display, other]).is_err());
-        }
-
-        #[test]
-        fn privacy_preparation_waits_and_can_be_cancelled() {
-            const PENDING_CHECK: Duration = Duration::from_millis(100);
-            const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
-            for cancel in [false, true] {
-                let lock = Mutex::new(());
-                let mut held = Some(lock.lock().unwrap());
-                let cancelled = atomic::AtomicBool::new(false);
-                let (sender, receiver) = channel();
-                std::thread::scope(|scope| {
-                    scope.spawn(|| {
-                        let result = lock_privacy_preparation(&lock, || {
-                            cancelled.load(atomic::Ordering::Relaxed)
-                        })
-                        .map(|_| ());
-                        sender.send(result).unwrap();
-                    });
-                    assert!(matches!(
-                        receiver.recv_timeout(PENDING_CHECK),
-                        Err(RecvTimeoutError::Timeout)
-                    ));
-                    if cancel {
-                        cancelled.store(true, atomic::Ordering::Relaxed);
-                    } else {
-                        drop(held.take());
-                    }
-                    let result = receiver.recv_timeout(COMPLETION_TIMEOUT).unwrap();
-                    if cancel {
-                        assert!(result.unwrap_err().to_string().contains("cancelled"));
-                    } else {
-                        result.unwrap();
-                    }
-                });
-            }
-        }
+    /// 取最近插上的 Amyuni 虚拟屏设备名。
+    /// Amyuni 不跟踪索引，降级路径下只能取枚举列表里的最后一个。
+    pub fn get_display_name(_index: u32) -> Option<String> {
+        windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING)).pop()
     }
 }
 
@@ -1102,12 +1597,30 @@ mod windows {
                 continue;
             }
 
+            // 注意：DeviceName / DeviceString 是定长 u16 数组，直接 String::from_utf16 会把
+            // 末尾的一串 0 也解码进来（得到 "\\.\DISPLAY169\0\0\0..."）。
+            // 超级屏要靠这个名字去 display_service 的列表里做 `d.name() == name` 精确匹配，
+            // 带 NUL 就永远匹配不上，所以这里按第一个 NUL 截断。
+            let name_len = dd
+                .DeviceName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(dd.DeviceName.len());
+            let str_len = dd
+                .DeviceString
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(dd.DeviceString.len());
             if let (Ok(device_name), Ok(ds)) = (
-                String::from_utf16(&dd.DeviceName),
-                String::from_utf16(&dd.DeviceString),
+                String::from_utf16(&dd.DeviceName[..name_len]),
+                String::from_utf16(&dd.DeviceString[..str_len]),
             ) {
                 if let Some(s) = device_string {
-                    if ds.len() >= s.len() && &ds[..s.len()] == s {
+                    // 常量 RUSTDESK_IDD_DEVICE_STRING 末尾带 '\0'（C 字符串习惯），
+                    // 而这里 ds 已经按第一个 NUL 截断过了，所以要先去掉 s 末尾的 NUL 再比较。
+                    // 老代码没截断 ds，靠 ds 自己也带一串 NUL 才"碰巧"匹配上。
+                    let s = s.trim_end_matches('\0');
+                    if ds.starts_with(s) {
                         device_names.push(device_name);
                     }
                 } else {

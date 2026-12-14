@@ -619,6 +619,41 @@ pub fn capture_cursor_embedded() -> bool {
     scrap::is_cursor_embedded()
 }
 
+/// 判断"这块屏的采集结果里是否已经包含鼠标光标"。
+///
+/// 采集后端自己的判断（X11 的某些实现会内嵌光标）优先。
+///
+/// Windows 上的虚拟屏要额外看一层：超级屏激活时会调用
+/// `platform::hide_system_cursor()` 把系统光标换成全透明，此时 DXGI 抓到的画面
+/// 里没有光标，必须报 **false**，客户端才会显示本地光标（零延迟）。
+///
+/// 反过来，如果光标隐藏失败、采集退回 GDI，GDI + SRCCOPY 也不抓光标，
+/// 同样报 false。所以这里结论是：**虚拟屏一律 false**，
+/// 唯一要小心的是别在"光标还在画面里"的情况下报 false —— 那才会出现两个鼠标。
+#[inline]
+pub fn is_cursor_embedded_for_display(display_name: &str) -> bool {
+    if capture_cursor_embedded() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // 虚拟屏：正常情况下光标已经被隐藏，画面里没有光标 -> false。
+        // 如果因为某种原因没隐藏成功，采集层会退回 GDI（也不抓光标）-> 仍 false。
+        // 但为了让"万一"不变成两个鼠标，这里检查一下实际状态并记日志。
+        if !display_name.is_empty()
+            && crate::virtual_display_manager::rustdesk_idd::is_idd_display(display_name)
+            && !crate::platform::is_system_cursor_hidden()
+        {
+            log::debug!(
+                "super screen: virtual display '{}' captured without cursor hiding; \
+                 capture side must be GDI",
+                display_name
+            );
+        }
+    }
+    false
+}
+
 #[inline]
 #[cfg(windows)]
 pub fn is_privacy_mode_mag_supported() -> bool {
@@ -627,6 +662,12 @@ pub fn is_privacy_mode_mag_supported() -> bool {
 }
 
 pub fn new() -> GenericService {
+    // 上一次可能是被强杀/崩溃退出的：如果超级屏把物理屏关掉了，这里先恢复回来
+    #[cfg(windows)]
+    crate::platform::recover_hidden_displays_on_startup();
+    // 同理：如果上次系统光标被换成透明了，这里也恢复
+    #[cfg(windows)]
+    crate::platform::recover_system_cursor_on_startup();
     let svc = EmptyExtraFieldService::new(NAME.to_owned(), true);
     GenericService::run(&svc.clone(), run);
     svc.sp
@@ -869,6 +910,8 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
                 ((d.width() as f64) / scale).round() as usize,
                 (d.height() as f64 / scale).round() as usize,
             );
+            // 先算好"是否已含光标"，再把 display_name 移进结构体
+            let cursor_embedded = is_cursor_embedded_for_display(&display_name);
             DisplayInfo {
                 x: d.origin().0 as _,
                 y: d.origin().1 as _,
@@ -876,7 +919,7 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
                 height: d.height() as _,
                 name: display_name,
                 online: d.is_online(),
-                cursor_embedded: false,
+                cursor_embedded,
                 original_resolution,
                 scale,
                 ..Default::default()
@@ -1209,5 +1252,75 @@ mod wayland_layout_tests {
         l.observe(&rotated);
         l.reset_baseline(rotated.clone());
         assert!(!l.edge(&rotated, false, 0));
+    }
+
+    #[test]
+    fn cursor_embedded_is_false_for_virtual_display() {
+        // 虚拟屏无论走 DXGI（光标已隐藏）还是 GDI（不抓光标），画面里都没有光标，
+        // 所以必须报 false，客户端才会画本地光标（零延迟）。
+        // 报 true 会让客户端隐藏本地光标，只显示画面里那个 —— 那个随网络延迟走。
+        #[cfg(not(windows))]
+        {
+            assert!(!is_cursor_embedded_for_display("\\\\.\\DISPLAY1"));
+            assert!(!is_cursor_embedded_for_display(""));
+        }
+        // Windows 上 scrap::is_cursor_embedded() 恒 false，
+        // 虚拟屏分支也返回 false，所以整体必须等于采集后端的判断。
+        assert_eq!(
+            is_cursor_embedded_for_display("\\\\.\\DISPLAY99"),
+            capture_cursor_embedded(),
+            "virtual display must never be reported as cursor-embedded"
+        );
+    }
+
+    #[test]
+    fn bench_sync_displays_lock_merge() {
+        use std::time::Instant;
+        const ITERATIONS: u32 = 100_000;
+
+        let d1 = DisplayInfo {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            ..Default::default()
+        };
+
+        // Scenario A: Two separate locks (old behavior)
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            SYNC_DISPLAYS
+                .lock()
+                .unwrap()
+                .check_changed(vec![d1.clone()]);
+            let _ = SYNC_DISPLAYS
+                .lock()
+                .unwrap()
+                .get_update_sync_displays();
+        }
+        let two_locks_elapsed = start.elapsed();
+
+        // Scenario B: Single lock (new behavior)
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            let mut lock = SYNC_DISPLAYS.lock().unwrap();
+            lock.check_changed(vec![d1.clone()]);
+            let _ = lock.get_update_sync_displays();
+        }
+        let one_lock_elapsed = start.elapsed();
+
+        println!(
+            "\n=== SYNC_DISPLAYS lock merge benchmark ({} iterations) ===",
+            ITERATIONS
+        );
+        println!("  Two locks (old):  {:?}", two_locks_elapsed);
+        println!("  One lock (new):   {:?}", one_lock_elapsed);
+        let speedup =
+            two_locks_elapsed.as_nanos() as f64 / one_lock_elapsed.as_nanos().max(1) as f64;
+        println!("  Speedup: {:.2}x", speedup);
+        assert!(
+            one_lock_elapsed <= two_locks_elapsed,
+            "Single lock should be faster or equal to double lock"
+        );
     }
 }

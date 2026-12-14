@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'package:flutter/foundation.dart';
 import 'dart:ui' as ui;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -15,17 +14,13 @@ import 'package:get/get.dart';
 
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
-import '../../models/shortcut_model.dart';
 import '../../models/state_model.dart';
-import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
-import 'input_modifier_utils.dart';
-import 'local_flutter_shortcuts.dart';
 import 'relative_mouse_model.dart';
 import '../common.dart';
 import '../consts.dart';
 
 /// Mouse button enum.
-enum MouseButtons { left, right, wheel, back, forward }
+enum MouseButtons { left, right, wheel, back }
 
 const _kMouseEventDown = 'mousedown';
 const _kMouseEventUp = 'mouseup';
@@ -162,8 +157,6 @@ extension ToString on MouseButtons {
         return 'wheel';
       case MouseButtons.back:
         return 'back';
-      case MouseButtons.forward:
-        return 'forward';
     }
   }
 }
@@ -334,80 +327,6 @@ class ToReleaseKeys {
 }
 
 class InputModel {
-  // Side mouse button support for Linux.
-  // Flutter's Linux embedder drops X11 button 8/9 events, so we capture them
-  // natively via GDK and forward through the platform channel.
-  static InputModel? _activeSideButtonModel;
-  // Tracks per-button which model received a side button down event, so the
-  // matching up event is routed there even if the pointer has left the view
-  // or a different button was pressed in between.
-  static final Map<MouseButtons, InputModel> _sideButtonDownModels = {};
-  static bool _sideButtonChannelInitialized = false;
-
-  /// Each Flutter engine (main window + sub-windows from desktop_multi_window)
-  /// runs its own Dart isolate with its own statics. Called from initEnv()
-  /// which runs per-engine, so each isolate registers its own handler tied
-  /// to its own set of InputModels.
-  static void initSideButtonChannel() {
-    if (!isLinux) return;
-    if (_sideButtonChannelInitialized) return;
-    _sideButtonChannelInitialized = true;
-
-    const channel = MethodChannel('org.rustdesk.rustdesk/side_buttons');
-    channel.setMethodCallHandler((call) async {
-      if (call.method == 'onSideMouseButton') {
-        final args = call.arguments as Map<dynamic, dynamic>;
-        final button = args['button'] as String;
-        final type = args['type'] as String;
-        final mb = button == 'back' ? MouseButtons.back : MouseButtons.forward;
-
-        if (type == 'down') {
-          final model = _activeSideButtonModel;
-          if (model != null &&
-              !(model.isViewOnly && !model.showMyCursor) &&
-              model.keyboardPerm &&
-              !model.isViewCamera) {
-            _sideButtonDownModels[mb] = model;
-            // Fire-and-forget to avoid blocking the platform channel handler.
-            unawaited(model._sendMouseUnchecked(type, mb).catchError((Object e) {
-              debugPrint('[InputModel] failed to send side button $type for $mb: $e');
-            }));
-          }
-        } else {
-          // Only route 'up' when we recorded the matching 'down';
-          // dropping avoids sending unpaired 'up' to an unrelated session.
-          // Use _sendMouseUnchecked to bypass permission checks so the
-          // release always goes through even if permissions changed.
-          final model = _sideButtonDownModels.remove(mb);
-          if (model != null) {
-            unawaited(model._sendMouseUnchecked(type, mb).catchError((Object e) {
-              debugPrint('[InputModel] failed to send side button $type for $mb: $e');
-            }));
-          }
-        }
-      }
-      return null;
-    });
-  }
-
-  /// Clear any static references to this model (prevents stale routing).
-  /// Releases any held side buttons on the peer so closing a session
-  /// mid-press does not leave a stuck button.
-  void disposeSideButtonTracking() {
-    if (_activeSideButtonModel == this) _activeSideButtonModel = null;
-    final held = _sideButtonDownModels.entries
-        .where((e) => e.value == this)
-        .map((e) => e.key)
-        .toList();
-    for (final mb in held) {
-      _sideButtonDownModels.remove(mb);
-      // Best-effort release; session may already be tearing down.
-      unawaited(_sendMouseUnchecked('up', mb).catchError((Object e) {
-        debugPrint('[InputModel] failed to release side button $mb: $e');
-      }));
-    }
-  }
-
   final WeakReference<FFI> parent;
   String keyboardMode = '';
 
@@ -419,14 +338,6 @@ class InputModel {
 
   final ToReleaseRawKeys toReleaseRawKeys = ToReleaseRawKeys();
   final ToReleaseKeys toReleaseKeys = ToReleaseKeys();
-  late final _localFlutterShortcuts = LocalFlutterShortcutDispatcher(
-    onTriggered: (action) {
-      final ffi = parent.target;
-      if (ffi != null && !ffi.closed) {
-        ffi.shortcutModel.onTriggered(action);
-      }
-    },
-  );
 
   // trackpad
   var _trackpadLastDelta = Offset.zero;
@@ -437,12 +348,6 @@ class InputModel {
   final _trackpadAdjustPeerLinux = 0.06;
   // This is an experience value.
   final _trackpadAdjustMacToWin = 2.50;
-  // Ignore directional locking for very small deltas on both axes (including
-  // tiny single-axis movement) to avoid over-filtering near zero.
-  static const double _trackpadAxisNoiseThreshold = 0.2;
-  // Lock to dominant axis only when one axis is clearly stronger.
-  // 1.6 means the dominant axis must be >= 60% larger than the other.
-  static const double _trackpadAxisLockRatio = 1.6;
   int _trackpadSpeed = kDefaultTrackpadSpeed;
   double _trackpadSpeedInner = kDefaultTrackpadSpeed / 100.0;
   var _trackpadScrollUnsent = Offset.zero;
@@ -459,18 +364,7 @@ class InputModel {
   // mouse
   final isPhysicalMouse = false.obs;
   int _lastButtons = 0;
-  int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
-  int _lastWheelTsUs = 0;
-
-  // Wheel acceleration thresholds.
-  static const int _wheelAccelFastThresholdUs = 40000; // 40ms
-  static const int _wheelAccelMediumThresholdUs = 80000; // 80ms
-  static const double _wheelBurstVelocityThreshold =
-      0.002; // delta units per microsecond
-  // Wheel burst acceleration (empirical tuning).
-  // Applies only to fast, non-smooth bursts to preserve single-step scrolling.
-  // Flutter uses microseconds for dt, so velocity is in delta/us.
 
   // Relative mouse mode (for games/3D apps).
   final relativeMouseMode = false.obs;
@@ -485,10 +379,6 @@ class InputModel {
   List<RemoteWindowCoords> _remoteWindowCoords = [];
 
   late final SessionID sessionId;
-
-  // Local gate for clipboard-assisted input flows on mobile Wayland dialogs.
-  // It should not block physical keyboard events.
-  bool keyboardInputAllowed = true;
 
   bool get keyboardPerm => parent.target!.ffiModel.keyboard;
   String get id => parent.target?.id ?? '';
@@ -506,7 +396,6 @@ class InputModel {
   bool get isRelativeMouseModeSupported => _relativeMouse.isSupported;
 
   InputModel(this.parent) {
-    initSideButtonChannel();
     sessionId = parent.target!.sessionId;
     _relativeMouse = RelativeMouseModel(
       sessionId: sessionId,
@@ -715,45 +604,8 @@ class InputModel {
     }
   }
 
-  // Safe: this only re-dispatches synthesized Shift key-up events.
-  // The key-up path clears the tracked Shift state so this does not loop.
-  void _releaseTrackedShiftKeyEventIfNeeded() {
-    final leftShift = toReleaseKeys.lastLShiftKeyEvent;
-    final rightShift = toReleaseKeys.lastRShiftKeyEvent;
-    if (leftShift != null) {
-      handleKeyEvent(leftShift);
-    }
-    if (rightShift != null) {
-      handleKeyEvent(rightShift);
-    }
-  }
-
-  // Safe: this only re-dispatches synthesized Shift key-up events.
-  // The raw key-up path clears the tracked Shift state so this does not loop.
-  void _releaseTrackedRawShiftKeyEventIfNeeded() {
-    final leftShift = toReleaseRawKeys.lastLShiftKeyEvent;
-    final rightShift = toReleaseRawKeys.lastRShiftKeyEvent;
-    if (leftShift != null) {
-      handleRawKeyEvent(RawKeyUpEvent(
-        data: leftShift.data,
-        character: leftShift.character,
-      ));
-    }
-    if (rightShift != null) {
-      handleRawKeyEvent(RawKeyUpEvent(
-        data: rightShift.data,
-        character: rightShift.character,
-      ));
-    }
-  }
-
   KeyEventResult handleRawKeyEvent(RawKeyEvent e) {
-    if (_localFlutterShortcuts.tryDispatchRaw(e)) return KeyEventResult.handled;
-    if (isViewOnly) {
-      if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;
-      _tryDispatchRawFlutterShortcut(e, releaseModifiers: false);
-      return KeyEventResult.handled;
-    }
+    if (isViewOnly) return KeyEventResult.handled;
     if (isViewCamera) return KeyEventResult.handled;
     if (!isInputSourceFlutter) {
       if (isDesktop) {
@@ -762,7 +614,6 @@ class InputModel {
         return KeyEventResult.ignored;
       }
     }
-    _syncFlutterShortcutModifiersAfterViewOnly(e.physicalKey, raw: true);
 
     if (_relativeMouse.handleRawKeyEvent(e)) {
       return KeyEventResult.handled;
@@ -807,36 +658,10 @@ class InputModel {
       toReleaseRawKeys.updateKeyUp(key, e);
     }
 
-    // On some mobile soft-keyboard paths, Flutter may leave cached Shift state
-    // set even though the current raw key event is not shifted anymore.
-    if (e is RawKeyDownEvent &&
-        shouldReleaseStaleMobileShift(
-          isMobile: isMobile,
-          cachedShiftPressed: shift,
-          actualShiftPressed: e.isShiftPressed,
-          logicalKey: e.logicalKey,
-          hasTrackedShiftKeyDown: toReleaseRawKeys.lastLShiftKeyEvent != null ||
-              toReleaseRawKeys.lastRShiftKeyEvent != null,
-        )) {
-      if (kDebugMode) {
-        debugPrint(
-          'input: releasing stale mobile Shift before replaying tracked raw '
-          'key-up (logicalKey=${e.logicalKey.keyLabel}, '
-          'actualShiftPressed=${e.isShiftPressed}, cachedShiftPressed=$shift)',
-        );
-      }
-      _releaseTrackedRawShiftKeyEventIfNeeded();
-    }
-
     // * Currently mobile does not enable map mode
     if ((isDesktop || isWebDesktop) && keyboardMode == kKeyMapMode) {
-      _restoreRawFlutterShortcutModifiers(e);
       mapKeyboardModeRaw(e, iosCapsLock);
     } else {
-      if (_tryDispatchRawFlutterShortcut(e)) return KeyEventResult.handled;
-      _restoreRawFlutterShortcutModifiers(e, mapMode: false);
-      _trackFlutterShortcutKey(e.physicalKey, e.logicalKey,
-          down: e is RawKeyDownEvent && !e.repeat, up: e is RawKeyUpEvent);
       legacyKeyboardModeRaw(e);
     }
 
@@ -844,12 +669,7 @@ class InputModel {
   }
 
   KeyEventResult handleKeyEvent(KeyEvent e) {
-    if (_localFlutterShortcuts.tryDispatch(e)) return KeyEventResult.handled;
-    if (isViewOnly) {
-      if (isWeb && !isInputSourceFlutter) return KeyEventResult.ignored;
-      _tryDispatchFlutterShortcut(e, releaseModifiers: false);
-      return KeyEventResult.handled;
-    }
+    if (isViewOnly) return KeyEventResult.handled;
     if (isViewCamera) return KeyEventResult.handled;
     if (!isInputSourceFlutter) {
       if (isDesktop) {
@@ -857,10 +677,6 @@ class InputModel {
       } else if (isWeb) {
         return KeyEventResult.ignored;
       }
-    }
-    _syncFlutterShortcutModifiersAfterViewOnly(e.physicalKey);
-    if (isWeb && _tryDispatchFlutterShortcut(e)) {
-      return KeyEventResult.handled;
     }
     if (isWindows || isLinux) {
       // Ignore meta keys. Because flutter window will loose focus if meta key is pressed.
@@ -885,8 +701,6 @@ class InputModel {
       iosCapsLock = _getIosCapsFromCharacter(e);
     }
 
-    // Update cached modifier state before sending the event. The stale mobile
-    // Shift release check below relies on this cached state.
     if (e is KeyUpEvent) {
       handleKeyUpEventModifiers(e);
     } else if (e is KeyDownEvent) {
@@ -914,7 +728,7 @@ class InputModel {
           // PhysicalKeyboardKey#e14a9(usbHidUsage: "0x00070028", debugName: "Enter")
           // https://github.com/flutter/flutter/issues/157771
           // We cannot use the debugName to determine the key is correct or not, because it's null in release mode.
-          // The normal `usbHidUsage` for keyboard should be between [0x00000010, 0x000c029f]
+          // The normal `usbHidUsage` for keyboard shoud be between [0x00000010, 0x000c029f]
           // https://github.com/flutter/flutter/blob/c051b69e2a2224300e20d93dbd15f4b91e8844d1/packages/flutter/lib/src/services/keyboard_key.g.dart#L5332 - 5600
           final isNormalHsbHidUsage = (e.physicalKey.usbHidUsage >> 20) == 0;
           isMobileAndMapMode = isNormalHsbHidUsage &&
@@ -924,32 +738,10 @@ class InputModel {
         }
       }
     }
-
-    // On some mobile soft-keyboard paths, Flutter may leave cached Shift state
-    // set even though the current key event is not shifted anymore.
-    if (e is KeyDownEvent &&
-        shouldReleaseStaleMobileShift(
-          isMobile: isMobile,
-          cachedShiftPressed: shift,
-          actualShiftPressed: HardwareKeyboard.instance.isShiftPressed,
-          logicalKey: e.logicalKey,
-          hasTrackedShiftKeyDown: toReleaseKeys.lastLShiftKeyEvent != null ||
-              toReleaseKeys.lastRShiftKeyEvent != null,
-        )) {
-      _releaseTrackedShiftKeyEventIfNeeded();
-    }
-
     final isDesktopAndMapMode =
-        isDesktop || (isWebDesktop && keyboardMode == kKeyMapMode);
+        (isDesktop && keyboardMode == kKeyMapMode) ||
+        (isWebDesktop && keyboardMode == kKeyMapMode);
     if (isMobileAndMapMode || isDesktopAndMapMode) {
-      _restoreFlutterShortcutModifiers(e);
-      // Native map input is matched and tracked by Rust before forwarding.
-      if (isWeb) {
-        _trackFlutterShortcutKey(e.physicalKey, e.logicalKey,
-            down: e is KeyDownEvent || e is KeyRepeatEvent,
-            up: e is KeyUpEvent,
-            mapMode: true);
-      }
       // FIXME: e.character is wrong for dead keys, eg: ^ in de
       newKeyboardMode(
           e.character ?? '',
@@ -958,283 +750,10 @@ class InputModel {
           e is KeyDownEvent || e is KeyRepeatEvent,
           iosCapsLock);
     } else {
-      if (!isWeb && _tryDispatchFlutterShortcut(e)) return KeyEventResult.handled;
-      _restoreFlutterShortcutModifiers(e, mapMode: false);
-      _trackFlutterShortcutKey(e.physicalKey, e.logicalKey,
-          down: e is KeyDownEvent, up: e is KeyUpEvent);
       legacyKeyboardMode(e);
     }
 
     return KeyEventResult.handled;
-  }
-
-  void _trackFlutterShortcutKey(
-      PhysicalKeyboardKey physical, LogicalKeyboardKey logical,
-      {required bool down, required bool up, bool mapMode = false}) {
-    if ((!down && !up) || (down && !keyboardPerm)) return;
-    _localFlutterShortcuts.recordForwardedKey(physical,
-        down: down,
-        release: () => mapMode
-            ? bind.sessionHandleFlutterKeyEvent(
-                sessionId: sessionId,
-                character: '',
-                usbHid: physical.usbHidUsage & 0xFFFF,
-                lockModes: _buildLockModes(false),
-                downOrUp: false,
-              )
-            : bind.sessionInputKey(
-                sessionId: sessionId,
-                name: physicalKeyMap[physical.usbHidUsage] ??
-                    logicalKeyMap[logical.keyId] ??
-                    logical.keyLabel,
-                down: false,
-                press: false,
-                alt: false,
-                ctrl: false,
-                shift: false,
-                command: false,
-              ));
-  }
-
-  bool _tryDispatchFlutterShortcut(KeyEvent e, {bool releaseModifiers = true}) {
-    final keyboard = HardwareKeyboard.instance;
-    return _localFlutterShortcuts.tryDispatch(
-      e,
-      viewOnly: isViewOnly,
-      match: () {
-        // AltGraph is text input on Windows/Linux; Apple Option stays bindable.
-        if (!(isMacOS || isIOS || isWebOnMacOs) &&
-            keyboard.logicalKeysPressed.contains(LogicalKeyboardKey.altGraph)) {
-          return null;
-        }
-        return _matchFlutterShortcut(e.physicalKey,
-            ctrlPressed: keyboard.isControlPressed,
-            altPressed: keyboard.isAltPressed,
-            shiftPressed: keyboard.isShiftPressed,
-            commandPressed: keyboard.isMetaPressed);
-      },
-      releaseModifiers:
-          releaseModifiers ? _releaseFlutterShortcutModifiers : null,
-    );
-  }
-
-  bool _tryDispatchRawFlutterShortcut(RawKeyEvent e,
-      {bool releaseModifiers = true}) {
-    return _localFlutterShortcuts.tryDispatchRaw(
-      e,
-      viewOnly: isViewOnly,
-      match: () {
-        final data = e.data;
-        const gtkMod5Mask = 1 << 7;
-        // GTK's Mod5 (used by AltGr) is missing from the ordinary modifier flags.
-        if (data is RawKeyEventDataLinux &&
-            data.keyHelper is GtkKeyHelper &&
-            (data.modifiers & gtkMod5Mask) != 0) {
-          return null;
-        }
-        return _matchFlutterShortcut(e.physicalKey,
-            ctrlPressed: e.isControlPressed,
-            altPressed: e.isAltPressed,
-            shiftPressed: e.isShiftPressed,
-            commandPressed: e.isMetaPressed);
-      },
-      releaseModifiers: releaseModifiers
-          ? () => _releaseFlutterShortcutModifiers(raw: true)
-          : null,
-    );
-  }
-
-  Future<void> _releaseFlutterShortcutModifiers({bool raw = false}) async {
-    final releases = <Future<void>>[];
-    // Release only on the remote: the modifiers are still physically held.
-    final pressed = raw
-        ? RawKeyboard.instance.keysPressed
-        : HardwareKeyboard.instance.logicalKeysPressed;
-    final swapCtrlCmd = peerPlatform == kPeerPlatformWindows &&
-        bind.sessionGetToggleOptionSync(
-            sessionId: sessionId, arg: 'allow_swap_key');
-    final neutralizeMenu = _needsShortcutMenuGuard(pressed, swapCtrlCmd);
-    if (neutralizeMenu)
-      await _sendShortcutMenuControl(true, pressed, swapCtrlCmd);
-    for (final entry in {
-      LogicalKeyboardKey.controlLeft: PhysicalKeyboardKey.controlLeft,
-      LogicalKeyboardKey.controlRight: PhysicalKeyboardKey.controlRight,
-      LogicalKeyboardKey.altLeft: PhysicalKeyboardKey.altLeft,
-      LogicalKeyboardKey.altRight: PhysicalKeyboardKey.altRight,
-      LogicalKeyboardKey.shiftLeft: PhysicalKeyboardKey.shiftLeft,
-      LogicalKeyboardKey.shiftRight: PhysicalKeyboardKey.shiftRight,
-      LogicalKeyboardKey.metaLeft: PhysicalKeyboardKey.metaLeft,
-      LogicalKeyboardKey.metaRight: PhysicalKeyboardKey.metaRight,
-    }.entries) {
-      if (!pressed.contains(entry.key)) continue;
-      if (isWebDesktop) {
-        // The action can switch from Legacy to Map while modifiers stay held.
-        _localFlutterShortcuts.recordReleasedModifiers([entry.value]);
-      }
-      if (isWebDesktop && keyboardMode == kKeyMapMode) {
-        releases.add(bind.sessionHandleFlutterKeyEvent(
-          sessionId: sessionId,
-          character: '',
-          usbHid: entry.value.usbHidUsage & 0xFFFF,
-          lockModes: _buildLockModes(false),
-          downOrUp: false,
-        ));
-      } else {
-        final label = physicalKeyMap[entry.value.usbHidUsage] ?? entry.key.keyLabel;
-        releases.add(bind.sessionInputKey(
-          sessionId: sessionId,
-          name: label,
-          down: false,
-          press: false,
-          alt: false,
-          ctrl: false,
-          shift: false,
-          command: false,
-        ));
-      }
-    }
-    await Future.wait(releases).whenComplete(() => neutralizeMenu
-        ? _sendShortcutMenuControl(false, pressed, swapCtrlCmd)
-        : null);
-  }
-
-  bool _needsShortcutMenuGuard(
-      Set<LogicalKeyboardKey> pressed, bool swapCtrlCmd) {
-    if (peerPlatform != kPeerPlatformWindows) return false;
-    // Web's legacy key-name API does not swap the key itself.
-    final swapped =
-        swapCtrlCmd && (!isWebDesktop || keyboardMode == kKeyMapMode);
-    return pressed.any({
-          LogicalKeyboardKey.altLeft,
-          LogicalKeyboardKey.altRight,
-          swapped
-              ? LogicalKeyboardKey.controlLeft
-              : LogicalKeyboardKey.metaLeft,
-          swapped
-              ? LogicalKeyboardKey.controlRight
-              : LogicalKeyboardKey.metaRight,
-        }.contains) &&
-        !pressed.any({
-          swapped
-              ? LogicalKeyboardKey.metaLeft
-              : LogicalKeyboardKey.controlLeft,
-          swapped
-              ? LogicalKeyboardKey.metaRight
-              : LogicalKeyboardKey.controlRight,
-          LogicalKeyboardKey.shiftLeft,
-          LogicalKeyboardKey.shiftRight,
-        }.contains);
-  }
-
-  Future<void> _sendShortcutMenuControl(
-      bool down, Set<LogicalKeyboardKey> pressed, bool swapCtrlCmd) {
-    // Choose the pre-swap key that reaches Windows as Ctrl.
-    if (isWebDesktop) {
-      return bind.sessionHandleFlutterKeyEvent(
-        sessionId: sessionId,
-        character: '',
-        usbHid: (swapCtrlCmd
-                    ? PhysicalKeyboardKey.metaLeft
-                    : PhysicalKeyboardKey.controlLeft)
-                .usbHidUsage &
-            0xFFFF,
-        lockModes: _buildLockModes(false),
-        downOrUp: down,
-      );
-    }
-    return bind.sessionInputKey(
-      sessionId: sessionId,
-      name: swapCtrlCmd ? 'Meta' : 'VK_CONTROL',
-      down: down,
-      press: false,
-      // Legacy reconciles modifiers before key-down. Keep Alt/Meta held until
-      // Ctrl is down, otherwise reconciliation can activate menus or Start.
-      alt: down &&
-          pressed.any({LogicalKeyboardKey.altLeft, LogicalKeyboardKey.altRight}
-              .contains),
-      ctrl: down &&
-          pressed.any({
-            LogicalKeyboardKey.controlLeft,
-            LogicalKeyboardKey.controlRight
-          }.contains),
-      shift: false,
-      command: down &&
-          pressed.any({
-            LogicalKeyboardKey.metaLeft,
-            LogicalKeyboardKey.metaRight
-          }.contains),
-    );
-  }
-
-  void _syncFlutterShortcutModifiersAfterViewOnly(PhysicalKeyboardKey incoming,
-      {bool raw = false}) {
-    if (!isInputSourceFlutter) return;
-    final pressed = raw
-        ? RawKeyboard.instance.physicalKeysPressed
-        : HardwareKeyboard.instance.physicalKeysPressed;
-    if (!_localFlutterShortcuts.resumeModifiersAfterViewOnly(incoming, pressed)) {
-      return;
-    }
-    ctrl = pressed.contains(PhysicalKeyboardKey.controlLeft) ||
-        pressed.contains(PhysicalKeyboardKey.controlRight);
-    alt = pressed.contains(PhysicalKeyboardKey.altLeft) ||
-        pressed.contains(PhysicalKeyboardKey.altRight);
-    shift = pressed.contains(PhysicalKeyboardKey.shiftLeft) ||
-        pressed.contains(PhysicalKeyboardKey.shiftRight);
-    command = pressed.contains(PhysicalKeyboardKey.metaLeft) ||
-        pressed.contains(PhysicalKeyboardKey.metaRight);
-  }
-
-  void _restoreFlutterShortcutModifiers(KeyEvent e, {bool mapMode = true}) {
-    final keys = _localFlutterShortcuts.takeModifiersToRestore(
-        e, HardwareKeyboard.instance.physicalKeysPressed);
-    if (!mapMode) return;
-    for (final key in keys) {
-      newKeyboardMode('', key.usbHidUsage & 0xFFFF, true, false);
-    }
-  }
-
-  void _restoreRawFlutterShortcutModifiers(RawKeyEvent e, {bool mapMode = true}) {
-    final keys = _localFlutterShortcuts.takeRawModifiersToRestore(
-        e, RawKeyboard.instance.physicalKeysPressed);
-    if (!mapMode) return;
-    for (final key in keys) {
-      newKeyboardMode('', key.usbHidUsage & 0xFFFF, true, false);
-    }
-  }
-
-  String? _matchFlutterShortcut(PhysicalKeyboardKey key,
-      {required bool ctrlPressed,
-      required bool altPressed,
-      required bool shiftPressed,
-      required bool commandPressed}) {
-    if (isViewCamera) return null;
-    final keyName = physicalKeyName(key);
-    if (keyName == null) return null;
-    final config = ShortcutModel.config(active: true);
-    if (!config.enabled || config.passThrough) return null;
-    final mods = <String>[];
-    if (isMacOS || isIOS || isWebOnMacOs) {
-      if (commandPressed) mods.add('primary');
-      if (ctrlPressed) mods.add('ctrl');
-    } else if (ctrlPressed) {
-      mods.add('primary');
-    }
-    if (altPressed) mods.add('alt');
-    if (shiftPressed) mods.add('shift');
-    for (final binding in config.bindings) {
-      final action = binding['action'];
-      final key = binding['key'];
-      final bindingMods =
-          canonicalShortcutModsForSave(shortcutModSetFrom(binding['mods']));
-      if (action is String &&
-          key == keyName &&
-          bindingMods.isNotEmpty &&
-          listEquals(bindingMods, mods)) {
-        return action;
-      }
-    }
-    return null;
   }
 
   /// Send Key Event
@@ -1311,9 +830,10 @@ class InputModel {
   }
 
   void sendRawKey(RawKeyEvent e, {bool? down, bool? press}) {
-    // for maximum compatibility
-    final label = physicalKeyMap[e.physicalKey.usbHidUsage] ??
-        logicalKeyMap[e.logicalKey.keyId] ??
+    // Prefer logical key map to respect the user's keyboard layout (AZERTY, QWERTZ, etc.)
+    // Physical key map is QWERTY-only and ignores the OS layout setting.
+    final label = logicalKeyMap[e.logicalKey.keyId] ??
+        physicalKeyMap[e.physicalKey.usbHidUsage] ??
         e.logicalKey.keyLabel;
     inputKey(label, down: down, press: press ?? false);
   }
@@ -1329,9 +849,10 @@ class InputModel {
   }
 
   void sendKey(KeyEvent e, {bool? down, bool? press}) {
-    // for maximum compatibility
-    final label = physicalKeyMap[e.physicalKey.usbHidUsage] ??
-        logicalKeyMap[e.logicalKey.keyId] ??
+    // Prefer logical key map to respect the user's keyboard layout (AZERTY, QWERTZ, etc.)
+    // Physical key map is QWERTY-only and ignores the OS layout setting.
+    final label = logicalKeyMap[e.logicalKey.keyId] ??
+        physicalKeyMap[e.physicalKey.usbHidUsage] ??
         e.logicalKey.keyLabel;
     inputKey(label, down: down, press: press ?? false);
   }
@@ -1389,10 +910,6 @@ class InputModel {
       }
     }
     _lastButtons = hasStaleButtonsOnMouseUp ? 0 : evt.buttons;
-    if (isDesktop && _relativeMouse.enabled.value && type == _kMouseEventUp) {
-      // A relative up can finish a press sent before the mode switch.
-      _pressedMouseButtons &= ~buttons;
-    }
 
     out['buttons'] = buttons;
     out['type'] = type;
@@ -1425,7 +942,6 @@ class InputModel {
   /// Reset key modifiers to false, including [shift], [ctrl], [alt] and [command].
   void resetModifiers() {
     shift = ctrl = alt = command = false;
-    if (parent.target?.closed == true) _localFlutterShortcuts.clear();
   }
 
   /// Modify the given modifier map [evt] based on current modifier key status.
@@ -1437,20 +953,13 @@ class InputModel {
     return evt;
   }
 
-  /// Send mouse event unconditionally (no permission checks).
-  /// Used for side button releases that must go through even if permissions
-  /// changed after the matching down was sent.
-  Future<void> _sendMouseUnchecked(String type, MouseButtons button) async {
-    await bind.sessionSendMouse(
-        sessionId: sessionId,
-        msg: json.encode(modify({'type': type, 'buttons': button.value})));
-  }
-
   /// Send mouse press event.
   Future<void> sendMouse(String type, MouseButtons button) async {
     if (!keyboardPerm) return;
     if (isViewCamera) return;
-    await _sendMouseUnchecked(type, button);
+    await bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: json.encode(modify({'type': type, 'buttons': button.value})));
   }
 
   void enterOrLeave(bool enter) {
@@ -1458,14 +967,6 @@ class InputModel {
     toReleaseRawKeys.release(handleRawKeyEvent);
     _pointerMovedAfterEnter = false;
     _pointerInsideImage = enter;
-    _lastWheelTsUs = 0;
-
-    // Track active model for side button events (Linux).
-    if (enter) {
-      _activeSideButtonModel = this;
-    } else if (_activeSideButtonModel == this) {
-      _activeSideButtonModel = null;
-    }
 
     // Fix status
     if (!enter) {
@@ -1625,8 +1126,7 @@ class InputModel {
     }
     if (isPhysicalMouse.value) {
       if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
-        final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        handleMouse(_getMouseEvent(e, _kMouseEventMove), canvasPosition,
+        handleMouse(_getMouseEvent(e, _kMouseEventMove), e.position,
             edgeScroll: useEdgeScroll);
       }
     }
@@ -1664,7 +1164,6 @@ class InputModel {
     if (isMacOS && peerPlatform == kPeerPlatformWindows) {
       delta *= _trackpadAdjustMacToWin;
     }
-    delta = _filterTrackpadDeltaAxis(delta);
     _trackpadLastDelta = delta;
 
     var x = delta.dx.toInt();
@@ -1695,24 +1194,6 @@ class InputModel {
             msg: '{"type": "trackpad", "x": "$x", "y": "$y"}');
       }
     }
-  }
-
-  Offset _filterTrackpadDeltaAxis(Offset delta) {
-    final absDx = delta.dx.abs();
-    final absDy = delta.dy.abs();
-    // Keep diagonal intent when movement is tiny on both axes.
-    if (absDx < _trackpadAxisNoiseThreshold &&
-        absDy < _trackpadAxisNoiseThreshold) {
-      return delta;
-    }
-    // Dominant-axis lock to reduce accidental cross-axis scrolling noise.
-    if (absDy >= absDx * _trackpadAxisLockRatio) {
-      return Offset(0, delta.dy);
-    }
-    if (absDx >= absDy * _trackpadAxisLockRatio) {
-      return Offset(delta.dx, 0);
-    }
-    return delta;
   }
 
   void _scheduleFling(double x, double y, int delay) {
@@ -1818,16 +1299,6 @@ class InputModel {
     return false;
   }
 
-  /// iOS may emit a synthesized touch event after a real mouse click.
-  /// This helper ignores touch-down events that arrive shortly after a mouse down,
-  /// even when the position is far (e.g., near the top edge).
-  bool _shouldIgnoreTouchAfterMouse(int nowMs) {
-    if (!isIOS) return false;
-    const int kTouchAfterMouseWindowMs = 700;
-    final dt = nowMs - _lastMouseDownTimeMs;
-    return dt >= 0 && dt < kTouchAfterMouseWindowMs;
-  }
-
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
     _stopFling = true;
@@ -1840,9 +1311,6 @@ class InputModel {
     // Track mouse down events for duplicate detection on iOS.
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (e.kind == ui.PointerDeviceKind.mouse) {
-      if (!isPhysicalMouse.value) {
-        isPhysicalMouse.value = true;
-      }
       _lastMouseDownTimeMs = nowMs;
       _lastMouseDownPos = e.position;
     }
@@ -1852,10 +1320,6 @@ class InputModel {
     }
 
     if (e.kind != ui.PointerDeviceKind.mouse) {
-      // Ignore duplicate touch events that follow a recent mouse click (iOS Magic Mouse issue).
-      if (isPhysicalMouse.value && _shouldIgnoreTouchAfterMouse(nowMs)) {
-        return;
-      }
       if (isPhysicalMouse.value) {
         isPhysicalMouse.value = false;
       }
@@ -1867,8 +1331,7 @@ class InputModel {
         _relativeMouse
             .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventDown));
       } else {
-        final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        handleMouse(_getMouseEvent(e, _kMouseEventDown), canvasPosition);
+        handleMouse(_getMouseEvent(e, _kMouseEventDown), e.position);
       }
     }
   }
@@ -1890,8 +1353,7 @@ class InputModel {
         _relativeMouse
             .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventUp));
       } else {
-        final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        handleMouse(_getMouseEvent(e, _kMouseEventUp), canvasPosition);
+        handleMouse(_getMouseEvent(e, _kMouseEventUp), e.position);
       }
     }
   }
@@ -1913,38 +1375,10 @@ class InputModel {
     }
     if (isPhysicalMouse.value) {
       if (!_relativeMouse.handleRelativeMouseMove(e.localPosition)) {
-        final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        handleMouse(_getMouseEvent(e, _kMouseEventMove), canvasPosition,
+        handleMouse(_getMouseEvent(e, _kMouseEventMove), e.position,
             edgeScroll: useEdgeScroll);
       }
     }
-  }
-
-  /// Convert pointer coordinates into the visible remote canvas space.
-  ///
-  /// On mobile, the remote page body is wrapped in `SafeArea`, but the pointer
-  /// listener that feeds these events sits outside that subtree. As a result,
-  /// `event.localPosition` still includes the top/left safe-area inset.
-  ///
-  /// When the keyboard-visible path shows `KeyHelpTools`, the remote canvas is
-  /// also shifted downward by `CanvasModel.getAdjustY()`. The downstream mouse
-  /// mapping logic expects coordinates relative to the visible canvas area, so
-  /// we subtract both the mobile safe-area padding and the current canvas
-  /// adjustment before passing the position into mouse mapping.
-  ///
-  /// Desktop and web desktop continue to use the global position directly
-  /// because their pointer mapping is window-based.
-  Offset _pointerPositionForRemoteCanvas(PointerEvent event) {
-    if (isDesktop || isWebDesktop) {
-      return event.position;
-    }
-    final mediaData = MediaQueryData.fromView(
-        WidgetsBinding.instance.platformDispatcher.views.first);
-    final adjustY = parent.target?.canvasModel.getAdjustY() ?? 0.0;
-    return Offset(
-      event.localPosition.dx - mediaData.padding.left,
-      event.localPosition.dy - mediaData.padding.top - adjustY,
-    );
   }
 
   static Future<Rect?> fillRemoteCoordsAndGetCurFrame(
@@ -1976,44 +1410,17 @@ class InputModel {
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (e is PointerScrollEvent) {
-      final rawDx = e.scrollDelta.dx;
-      final rawDy = e.scrollDelta.dy;
-      final dominantDelta = rawDx.abs() > rawDy.abs() ? rawDx.abs() : rawDy.abs();
-      final isSmooth = dominantDelta < 1;
-      final nowUs = DateTime.now().microsecondsSinceEpoch;
-      final dtUs = _lastWheelTsUs == 0 ? 0 : nowUs - _lastWheelTsUs;
-      _lastWheelTsUs = nowUs;
-      int accel = 1;
-      if (!isSmooth &&
-          dtUs > 0 &&
-          dtUs <= _wheelAccelMediumThresholdUs &&
-          (isWindows || isLinux) &&
-          peerPlatform == kPeerPlatformMacOS) {
-        final velocity = dominantDelta / dtUs;
-        if (velocity >= _wheelBurstVelocityThreshold) {
-          if (dtUs < _wheelAccelFastThresholdUs) {
-            accel = 3;
-          } else {
-            accel = 2;
-          }
-        }
-      }
-      var dx = rawDx.toInt();
-      var dy = rawDy.toInt();
-      if (rawDx.abs() > rawDy.abs()) {
-        dy = 0;
-      } else {
-        dx = 0;
-      }
+      var dx = e.scrollDelta.dx.toInt();
+      var dy = e.scrollDelta.dy.toInt();
       if (dx > 0) {
-        dx = -accel;
+        dx = -1;
       } else if (dx < 0) {
-        dx = accel;
+        dx = 1;
       }
       if (dy > 0) {
-        dy = -accel;
+        dy = -1;
       } else if (dy < 0) {
-        dy = accel;
+        dy = 1;
       }
       bind.sessionSendMouse(
           sessionId: sessionId,
@@ -2105,11 +1512,6 @@ class InputModel {
   }
 
   bool _checkPeerControlProtected(double x, double y) {
-    if (isViewOnly && showMyCursor) {
-      lastMousePos = ui.Offset(x, y);
-      return false;
-    }
-
     final cursorModel = parent.target!.cursorModel;
     if (cursorModel.isPeerControlProtected) {
       lastMousePos = ui.Offset(x, y);
@@ -2139,16 +1541,9 @@ class InputModel {
     bool edgeScroll = false,
   }) {
     if (isViewCamera) return null;
-    final buttons = evt['buttons'];
-    final isMatchingMouseUp = (isDesktop || isWebDesktop) &&
-        evt['type'] == _kMouseEventUp &&
-        buttons is int &&
-        mouseButtonsToPeer(buttons).isNotEmpty &&
-        _pressedMouseButtons & buttons != 0;
     double x = offset.dx;
     double y = max(0.0, offset.dy);
-    // Cursor ownership may change between a forwarded down and its up.
-    if (_checkPeerControlProtected(x, y) && !isMatchingMouseUp) {
+    if (_checkPeerControlProtected(x, y)) {
       return null;
     }
 
@@ -2190,9 +1585,6 @@ class InputModel {
     if (pos == null) {
       return null;
     }
-    if (isMatchingMouseUp) {
-      _pressedMouseButtons &= ~buttons;
-    }
     if (type != '') {
       evt['x'] = '0';
       evt['y'] = '0';
@@ -2201,13 +1593,9 @@ class InputModel {
       evt['y'] = '${pos.y.toInt()}';
     }
 
+    final buttons = evt['buttons'];
     if (buttons is int) {
       evt['buttons'] = mouseButtonsToPeer(buttons);
-      if ((isDesktop || isWebDesktop) &&
-          type == kMouseEventTypeDown &&
-          evt['buttons'] != '') {
-        _pressedMouseButtons |= buttons;
-      }
     } else {
       // Log warning if buttons exists but is not an int (unexpected caller).
       // Keep empty string fallback for missing buttons to preserve move/hover behavior.

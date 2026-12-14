@@ -44,7 +44,6 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
           key: ValueKey(params['id']),
           id: params['id'],
           password: params['password'],
-          loginMethod: params['loginMethod'] ?? '',
           isSharedPassword: params['isSharedPassword'],
           tabController: tabController,
           isRDP: isRDP,
@@ -80,7 +79,6 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
               key: ValueKey(args['id']),
               id: id,
               password: args['password'],
-              loginMethod: args['loginMethod'] ?? '',
               isSharedPassword: args['isSharedPassword'],
               isRDP: isRDP,
               tabController: tabController,
@@ -101,7 +99,7 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
   @override
   Widget build(BuildContext context) {
     final child = Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       body: DesktopTab(
         controller: tabController,
         onWindowCloseButton: () async {
@@ -117,7 +115,7 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
         ? buildVirtualWindowFrame(
             context,
             Scaffold(
-                backgroundColor: Theme.of(context).colorScheme.background,
+                backgroundColor: Theme.of(context).colorScheme.surface,
                 body: child),
           )
         : workaroundWindowBorder(

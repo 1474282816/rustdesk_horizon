@@ -138,6 +138,9 @@ pub trait TraitCapturer {
     fn is_gdi(&self) -> bool;
     #[cfg(windows)]
     fn set_gdi(&mut self) -> bool;
+    /// 关掉 GDI 路径的 CAPTUREBLT（超级屏光标已隐藏时用，避免光标闪烁）
+    #[cfg(windows)]
+    fn cancel_captureblt(&mut self) {}
 
     #[cfg(feature = "vram")]
     fn device(&self) -> AdapterDevice;

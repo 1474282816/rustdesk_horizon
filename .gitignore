@@ -24,6 +24,8 @@ src/bridge_generated.io.rs
 *deb
 rustdesk
 *.cache
+# Windows 出包中间目录（build.py 会把 flutter Release 拷成 fulldesk/）
+/fulldesk
 # appimage
 appimage/AppDir
 appimage/*.AppImage
@@ -56,8 +58,28 @@ vcpkg_installed
 flutter/lib/generated_plugin_registrant.dart
 libsciter.dylib
 flutter/web/
-# libdrmtap is cloned at build time by build.py (not a submodule)
-/third_party/libdrmtap/
-# Local git worktrees
-.worktrees/
-flutter/*.sh
+# Claude Code local settings
+.claude/
+nul
+# Build artifacts
+*.apk
+# Rust compiler crash dumps
+rustc-ice-*.txt
+# Local debug/build scripts
+build_apk.bat
+read_service_logs.ps1
+search_logs.ps1
+diag_test.bat
+# Analysis docs
+fulldesk-evdi-analysis.md
+
+cargo-check.log
+cargo-build.log
+cargo-test.log
+
+# 自解压包的构建产物，每次 generate.py 都会重写
+libs/portable/app_metadata.toml
+libs/portable/data.bin
+
+# 调试版 CRT，不可再分发，不入库
+RustDeskIddDriver_x64.zip

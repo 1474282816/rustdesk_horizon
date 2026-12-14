@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 class ListSearchActionListener extends StatelessWidget {
   final FocusNode node;
@@ -23,7 +22,7 @@ class ListSearchActionListener extends StatelessWidget {
         autofocus: true,
         onKeyEvent: (kv) {
           final ch = kv.character;
-          if (ch == null || LogicalKeyboardKey.isControlCharacter(ch)) {
+          if (ch == null) {
             return;
           }
           final action = buffer.input(ch);

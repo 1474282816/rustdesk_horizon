@@ -13,8 +13,8 @@ import '../../common/widgets/dialog.dart';
 import '../../consts.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
-import '../../utils/android_documents.dart';
 import 'home_page.dart';
+import '../widgets/uu_mobile.dart';
 
 class ServerPage extends StatefulWidget implements PageShape {
   @override
@@ -151,8 +151,7 @@ class _DropDownAction extends StatelessWidget {
             }
 
             if (value == kUsePermanentPassword &&
-                (await bind.mainGetCommon(key: "permanent-password-set")) !=
-                    "true") {
+                (await bind.mainGetPermanentPassword()).isEmpty) {
               if (isChangePermanentPasswordDisabled()) {
                 callback();
                 return;
@@ -226,6 +225,12 @@ class _ServerPageState extends State<ServerPage> {
 
 void checkService() async {
   gFFI.invokeMethod("check_service");
+  // for Android 10/11, request MANAGE_EXTERNAL_STORAGE permission from system setting page
+  if (AndroidPermissionManager.isWaitingFile() && !gFFI.serverModel.fileOk) {
+    AndroidPermissionManager.complete(kManageExternalStorage,
+        await AndroidPermissionManager.check(kManageExternalStorage));
+    debugPrint("file permission finished");
+  }
 }
 
 class ServiceNotRunningNotification extends StatelessWidget {
@@ -574,108 +579,37 @@ class PermissionChecker extends StatefulWidget {
 }
 
 class _PermissionCheckerState extends State<PermissionChecker> {
-  static const _folderOptionIndent = 16.0;
-
-  Future<void> _selectFolder() async {
-    try {
-      final workspace = await gFFI.dialogManager.show<bool>(
-          (_, close, __) => CustomAlertDialog(
-                title: Text(translate('Change Path')),
-                content: Column(mainAxisSize: MainAxisSize.min, children: [
-                  ListTile(
-                    title: Text(translate('RustDesk storage')),
-                    onTap: () => close(true),
-                  ),
-                  ListTile(
-                    title: Text('${translate('Other folders')}…'),
-                    onTap: () => close(false),
-                  ),
-                ]),
-              ),
-          backDismiss: true,
-          clickMaskDismiss: true);
-      if (workspace == null) return;
-      if (workspace) {
-        showToast(await AndroidDocuments.workspace(share: true));
-        await bind.setLocalFlutterOption(
-            k: 'android-file-transfer-folder-setup', v: 'Y');
-        return;
-      }
-      final selected = await AndroidDocuments.selectFolder(share: true);
-      if (selected != null) {
-        await bind.setLocalFlutterOption(
-            k: 'android-file-transfer-folder-setup', v: 'Y');
-        showToast(AndroidDocuments.displayPath(selected['path'] as String));
-      }
-    } catch (error) {
-      showToast(error.toString());
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final serverModel = Provider.of<ServerModel>(context);
     final hasAudioPermission = androidVersion >= 30;
-    final hideStopService = isAndroid &&
-        bind.mainGetBuildinOption(key: kOptionHideStopService) == 'Y';
-    final allowPermChangeInAcceptWindow = option2bool(
-        kOptionEnablePermChangeInAcceptWindow,
-        bind.mainGetBuildinOption(
-          key: kOptionEnablePermChangeInAcceptWindow,
-        ));
-    final permissionChangeLocked = isAndroid &&
-        serverModel.clients.any((c) => !c.disconnected) &&
-        !allowPermChangeInAcceptWindow;
     return PaddingCard(
         title: translate("Permissions"),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          serverModel.mediaOk && !hideStopService
+          serverModel.mediaOk
               ? ElevatedButton.icon(
                       style: ButtonStyle(
-                          backgroundColor:
-                              MaterialStateProperty.all(Colors.red)),
+                          backgroundColor: WidgetStateProperty.all(Colors.red)),
                       icon: const Icon(Icons.stop),
                       onPressed: serverModel.toggleService,
                       label: Text(translate("Stop service")))
                   .marginOnly(bottom: 8)
               : SizedBox.shrink(),
-          if (!hideStopService || !serverModel.mediaOk)
-            PermissionRow(
-                translate("Screen Capture"),
-                serverModel.mediaOk,
-                !serverModel.mediaOk &&
-                        gFFI.userModel.userName.value.isEmpty &&
-                        bind.mainGetLocalOption(key: "show-scam-warning") != "N"
-                    ? () => showScamWarning(context, serverModel)
-                    : serverModel.toggleService),
           PermissionRow(
-            translate("Input Control"),
-            serverModel.inputOk,
-            serverModel.toggleInput,
-          ),
-          PermissionRow(
-            translate("Transfer file"),
-            serverModel.fileOk,
-            serverModel.toggleFile,
-            enabled: !permissionChangeLocked,
-          ),
-          if (isAndroid &&
-              !bind.isDisableSettings() &&
-              !bind.isOutgoingOnly() &&
-              bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) != 'Y')
-            ListTile(
-              dense: true,
-              contentPadding:
-                  const EdgeInsetsDirectional.only(start: _folderOptionIndent),
-              title: Text(translate('Change Path')),
-              trailing: const Icon(Icons.chevron_right),
-              enabled: !permissionChangeLocked,
-              onTap: _selectFolder,
-            ),
+              translate("Screen Capture"),
+              serverModel.mediaOk,
+              !serverModel.mediaOk &&
+                      gFFI.userModel.userName.value.isEmpty &&
+                      bind.mainGetLocalOption(key: "show-scam-warning") != "N"
+                  ? () => showScamWarning(context, serverModel)
+                  : serverModel.toggleService),
+          PermissionRow(translate("Input Control"), serverModel.inputOk,
+              serverModel.toggleInput),
+          PermissionRow(translate("Transfer file"), serverModel.fileOk,
+              serverModel.toggleFile),
           hasAudioPermission
               ? PermissionRow(translate("Audio Capture"), serverModel.audioOk,
-                  serverModel.toggleAudio,
-                  enabled: !permissionChangeLocked)
+                  serverModel.toggleAudio)
               : Row(children: [
                   Icon(Icons.info_outline).marginOnly(right: 15),
                   Expanded(
@@ -684,25 +618,19 @@ class _PermissionCheckerState extends State<PermissionChecker> {
                     style: const TextStyle(color: MyTheme.darkGray),
                   ))
                 ]),
-          PermissionRow(
-            translate("Enable clipboard"),
-            serverModel.clipboardOk,
-            serverModel.toggleClipboard,
-            enabled: !permissionChangeLocked,
-          ),
+          PermissionRow(translate("Enable clipboard"), serverModel.clipboardOk,
+              serverModel.toggleClipboard),
         ]));
   }
 }
 
 class PermissionRow extends StatelessWidget {
-  const PermissionRow(this.name, this.isOk, this.onPressed,
-      {Key? key, this.enabled = true})
+  const PermissionRow(this.name, this.isOk, this.onPressed, {Key? key})
       : super(key: key);
 
   final String name;
   final bool isOk;
   final VoidCallback onPressed;
-  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -711,11 +639,9 @@ class PermissionRow extends StatelessWidget {
         contentPadding: EdgeInsets.all(0),
         title: Text(name),
         value: isOk,
-        onChanged: enabled
-            ? (bool value) {
-                onPressed();
-              }
-            : null);
+        onChanged: (bool value) {
+          onPressed();
+        });
   }
 }
 
@@ -773,7 +699,7 @@ class ConnectionManager extends StatelessWidget {
 
   Widget _buildDisconnectButton(Client client) {
     final disconnectButton = ElevatedButton.icon(
-      style: ButtonStyle(backgroundColor: MaterialStatePropertyAll(Colors.red)),
+      style: ButtonStyle(backgroundColor: WidgetStatePropertyAll(Colors.red)),
       icon: const Icon(Icons.close),
       onPressed: () {
         bind.cmCloseConnection(connId: client.id);
@@ -786,8 +712,8 @@ class ConnectionManager extends StatelessWidget {
       buttons.insert(
         0,
         ElevatedButton.icon(
-          style: ButtonStyle(
-              backgroundColor: MaterialStatePropertyAll(Colors.red)),
+          style:
+              ButtonStyle(backgroundColor: WidgetStatePropertyAll(Colors.red)),
           icon: const Icon(Icons.phone),
           label: Text(translate("Stop")),
           onPressed: () {
@@ -882,6 +808,46 @@ class PaddingCard extends StatelessWidget {
                 ],
               )));
     }
+    if (isAndroid) {
+      return Container(
+        width: double.maxFinite,
+        margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: UuMobileColors.surface(context),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: UuMobileColors.border(context)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (title != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  children: [
+                    if (titleIcon != null)
+                      Icon(titleIcon!.icon,
+                          size: 18, color: UuMobileColors.primary),
+                    if (titleIcon != null) const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        title!,
+                        style: TextStyle(
+                          color: UuMobileColors.text(context),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            child,
+          ],
+        ),
+      );
+    }
     return SizedBox(
         width: double.maxFinite,
         child: Card(
@@ -915,7 +881,13 @@ class ClientInfo extends StatelessWidget {
                   flex: -1,
                   child: Padding(
                       padding: const EdgeInsets.only(right: 12),
-                      child: _buildAvatar(context))),
+                      child: CircleAvatar(
+                          backgroundColor: str2color(
+                              client.name,
+                              Theme.of(context).brightness == Brightness.light
+                                  ? 255
+                                  : 150),
+                          child: Text(client.name[0])))),
               Expanded(
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -927,20 +899,6 @@ class ClientInfo extends StatelessWidget {
             ],
           ),
         ]));
-  }
-
-  Widget _buildAvatar(BuildContext context) {
-    final fallback = CircleAvatar(
-      backgroundColor: str2color(client.name,
-          Theme.of(context).brightness == Brightness.light ? 255 : 150),
-      child: Text(client.name.isNotEmpty ? client.name[0] : '?'),
-    );
-    return buildAvatarWidget(
-          avatar: client.avatar,
-          size: 40,
-          fallback: fallback,
-        ) ??
-        fallback;
   }
 }
 

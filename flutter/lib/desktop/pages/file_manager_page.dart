@@ -56,7 +56,6 @@ class FileManagerPage extends StatefulWidget {
       {Key? key,
       required this.id,
       required this.password,
-      this.loginMethod = '',
       required this.isSharedPassword,
       this.tabController,
       this.connToken,
@@ -64,7 +63,6 @@ class FileManagerPage extends StatefulWidget {
       : super(key: key);
   final String id;
   final String? password;
-  final String loginMethod;
   final bool? isSharedPassword;
   final bool? forceRelay;
   final String? connToken;
@@ -86,6 +84,9 @@ class _FileManagerPageState extends State<FileManagerPage>
   final _mouseFocusScope = Rx<MouseFocusScope>(MouseFocusScope.none);
 
   final _dropMaskVisible = false.obs; // TODO impl drop mask
+  /// 底部「传输列表」是否展开。CrossDesk 的双栏布局里传输队列在底部，
+  /// 不再占掉右侧一整列，两个文件区各多出约 1/5 的宽度。
+  final _showTransfers = true.obs;
   final _overlayKeyState = OverlayKeyState();
   final _uniqueKey = UniqueKey();
 
@@ -101,7 +102,6 @@ class _FileManagerPageState extends State<FileManagerPage>
     _ffi.start(widget.id,
         isFileTransfer: true,
         password: widget.password,
-        loginMethod: widget.loginMethod,
         isSharedPassword: widget.isSharedPassword,
         connToken: widget.connToken,
         forceRelay: widget.forceRelay);
@@ -167,18 +167,28 @@ class _FileManagerPageState extends State<FileManagerPage>
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Row(
+          body: Column(
             children: [
-              if (!isWeb)
-                Flexible(
-                    flex: 3,
-                    child: dropArea(FileManagerView(
-                        model.localController, _ffi, _mouseFocusScope))),
-              Flexible(
-                  flex: 3,
-                  child: dropArea(FileManagerView(
-                      model.remoteController, _ffi, _mouseFocusScope))),
-              Flexible(flex: 2, child: statusList())
+              Expanded(
+                child: Row(
+                  children: [
+                    if (!isWeb)
+                      Expanded(
+                          child: dropArea(FileManagerView(
+                              model.localController, _ffi, _mouseFocusScope))),
+                    // 两栏之间一条发丝线，边界清楚但不抢眼
+                    if (!isWeb)
+                      Container(
+                        width: 1,
+                        color: Theme.of(context).dividerColor.withOpacity(0.6),
+                      ),
+                    Expanded(
+                        child: dropArea(FileManagerView(model.remoteController,
+                            _ffi, _mouseFocusScope))),
+                  ],
+                ),
+              ),
+              statusList(),
             ],
           ),
         ));
@@ -281,39 +291,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                                     item.state != JobState.inProgress,
                                 child: LinearPercentIndicator(
                                   animateFromLastPercent: true,
-                                  center: SizedBox.expand(
-                                    child: ShaderMask(
-                                      blendMode: BlendMode.srcATop,
-                                      shaderCallback: (bounds) =>
-                                          LinearGradient(
-                                        colors: [
-                                          Colors.white,
-                                          Colors.transparent,
-                                        ],
-                                        stops: [item.percent, item.percent],
-                                      ).createShader(bounds),
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text.rich(
-                                          TextSpan(
-                                            text: item.percentText,
-                                            children: [
-                                              if (item.recvJobRes)
-                                                TextSpan(
-                                                  text:
-                                                      ' ${readableFileSize(item.speed)}/s',
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w300,
-                                                    color: MyTheme.darkGray,
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                                  center: Text(item.percentText),
                                   barRadius: Radius.circular(15),
                                   percent: item.percent,
                                   progressColor: MyTheme.accent,
@@ -367,39 +345,105 @@ class _FileManagerPageState extends State<FileManagerPage>
           itemCount: jobController.jobTable.length,
         );
 
-    return PreferredSize(
-      preferredSize: const Size(200, double.infinity),
-      child: Container(
-          margin: const EdgeInsets.only(top: 16.0, bottom: 16.0, right: 16.0),
-          padding: const EdgeInsets.all(8.0),
-          child: Obx(
-            () => jobController.jobTable.isEmpty
-                ? generateCard(
-                    Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          SvgPicture.asset(
-                            "assets/transfer.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                            height: 40,
-                          ).paddingOnly(bottom: 10),
-                          Text(
-                            translate("No transfers in progress"),
-                            textAlign: TextAlign.center,
-                            textScaler: TextScaler.linear(1.20),
-                            style: TextStyle(
-                                color:
-                                    Theme.of(context).tabBarTheme.labelColor),
-                          ),
-                        ],
+    // 传输队列放到页面底部：两个文件区平分宽度，队列可以收起。
+    return Obx(() {
+      final jobs = jobController.jobTable;
+      final expanded = _showTransfers.value;
+      final p = Theme.of(context);
+      return Container(
+        decoration: BoxDecoration(
+          color: p.cardColor,
+          border: Border(
+            top: BorderSide(color: p.dividerColor.withOpacity(0.6)),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            InkWell(
+              onTap: () => _showTransfers.value = !expanded,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                child: Row(
+                  children: [
+                    Icon(Icons.swap_vert_rounded,
+                        size: 16, color: MyTheme.accent),
+                    const SizedBox(width: 8),
+                    Text(
+                      translate('Transfers'),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: p.textTheme.bodyMedium?.color,
                       ),
                     ),
-                  )
-                : statusListView(jobController.jobTable),
-          )),
-    );
+                    if (jobs.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: MyTheme.accent.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          jobs.length.toString(),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: MyTheme.accent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    Icon(
+                      expanded
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.keyboard_arrow_up_rounded,
+                      size: 18,
+                      color: p.textTheme.bodySmall?.color,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (expanded)
+              SizedBox(
+                height: 168,
+                child: jobs.isEmpty
+                    ? Center(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SvgPicture.asset(
+                              "assets/transfer.svg",
+                              colorFilter: svgColor(
+                                  p.tabBarTheme.labelColor ??
+                                      p.colorScheme.onSurface),
+                              height: 16,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              translate("No transfers in progress"),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: p.textTheme.bodySmall?.color,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                        child: statusListView(jobs),
+                      ),
+              ),
+          ],
+        ),
+      );
+    });
   }
 
   void handleDragDone(DropDoneDetails details, bool isLocal) {
@@ -500,12 +544,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                   },
                   onExit: (evt) =>
                       widget._mouseFocusScope.value = MouseFocusScope.none,
-                  child: Focus(
-                    canRequestFocus: false,
-                    skipTraversal: true,
-                    onKeyEvent: _onFileListKeyEvent,
-                    child: _buildFileList(context, _fileListScrollController),
-                  ),
+                  child: _buildFileList(context, _fileListScrollController),
                 ))
               ],
             ),
@@ -877,11 +916,11 @@ class _FileManagerViewState extends State<FileManagerView> {
               if (isWeb)
                 Obx(() => ElevatedButton.icon(
                       style: ButtonStyle(
-                        padding: MaterialStateProperty.all<EdgeInsetsGeometry>(
+                        padding: WidgetStateProperty.all<EdgeInsetsGeometry>(
                             isLocal
                                 ? EdgeInsets.only(left: 10)
                                 : EdgeInsets.only(right: 10)),
-                        backgroundColor: MaterialStateProperty.all(
+                        backgroundColor: WidgetStateProperty.all(
                           selectedItems.items.isEmpty
                               ? MyTheme.accent80
                               : MyTheme.accent,
@@ -936,11 +975,11 @@ class _FileManagerViewState extends State<FileManagerView> {
                     )).marginOnly(left: 16),
               Obx(() => ElevatedButton.icon(
                     style: ButtonStyle(
-                      padding: MaterialStateProperty.all<EdgeInsetsGeometry>(
+                      padding: WidgetStateProperty.all<EdgeInsetsGeometry>(
                           isLocal
                               ? EdgeInsets.only(left: 10)
                               : EdgeInsets.only(right: 10)),
-                      backgroundColor: MaterialStateProperty.all(
+                      backgroundColor: WidgetStateProperty.all(
                         selectedItems.items.isEmpty
                             ? MyTheme.accent80
                             : MyTheme.accent,
@@ -1134,7 +1173,6 @@ class _FileManagerViewState extends State<FileManagerView> {
                 return element.name.contains(_searchText.value);
               }).toList(growable: false)
             : entries;
-        // Keep rows lazy so large directories only build visible list items.
         final rows = filteredEntries.map((entry) {
           final sizeStr =
               entry.isFile ? readableFileSize(entry.size.toDouble()) : "";
@@ -1143,7 +1181,6 @@ class _FileManagerViewState extends State<FileManagerView> {
               : "${entry.lastModified().toString().replaceAll(".000", "")}   ";
           var secondaryPosition = RelativeRect.fromLTRB(0, 0, 0, 0);
           onTap() {
-            _keyboardNode.requestFocus();
             final items = selectedItems;
             // handle double click
             if (_checkDoubleClick(entry)) {
@@ -1318,7 +1355,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                   ],
                 ))),
           );
-        });
+        }).toList(growable: false);
 
         return Column(
           children: [
@@ -1334,7 +1371,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                 controller: scrollController,
                 itemExtent: kDesktopFileTransferRowHeight,
                 itemBuilder: (context, index) {
-                  return rows.elementAt(index);
+                  return rows[index];
                 },
                 itemCount: rows.length,
               ),
@@ -1370,102 +1407,6 @@ class _FileManagerViewState extends State<FileManagerView> {
     scrollController.jumpTo(offset);
     selectedEntries.add(searchResult.first);
     debugPrint("focused on ${searchResult.first.name}");
-  }
-
-  KeyEventResult _onFileListKeyEvent(FocusNode node, KeyEvent event) {
-    // A focused child such as a sort header keeps its default keys, e.g.
-    // Enter to sort.
-    if (!_keyboardNode.hasPrimaryFocus) return KeyEventResult.ignored;
-    for (final binding in _fileListKeyBindings().entries) {
-      if (binding.key.accepts(event, HardwareKeyboard.instance)) {
-        binding.value();
-        return KeyEventResult.handled;
-      }
-    }
-    return KeyEventResult.ignored;
-  }
-
-  Map<ShortcutActivator, VoidCallback> _fileListKeyBindings() {
-    int all() => controller.directory.value.entries.length;
-    return {
-      const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
-          _moveSelectionByKey(-1, false),
-      const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
-          _moveSelectionByKey(1, false),
-      const SingleActivator(LogicalKeyboardKey.arrowUp, shift: true): () =>
-          _moveSelectionByKey(-1, true),
-      const SingleActivator(LogicalKeyboardKey.arrowDown, shift: true): () =>
-          _moveSelectionByKey(1, true),
-      // Unhandled, they would move keyboard focus to the other pane.
-      const SingleActivator(LogicalKeyboardKey.arrowLeft): () {},
-      const SingleActivator(LogicalKeyboardKey.arrowRight): () {},
-      const SingleActivator(LogicalKeyboardKey.pageUp): () =>
-          _moveSelectionByKey(_pageDelta(false), false),
-      const SingleActivator(LogicalKeyboardKey.pageDown): () =>
-          _moveSelectionByKey(_pageDelta(true), false),
-      const SingleActivator(LogicalKeyboardKey.home): () =>
-          _moveSelectionByKey(-all(), false),
-      const SingleActivator(LogicalKeyboardKey.end): () =>
-          _moveSelectionByKey(all(), false),
-      const SingleActivator(LogicalKeyboardKey.pageUp, shift: true): () =>
-          _moveSelectionByKey(_pageDelta(false), true),
-      const SingleActivator(LogicalKeyboardKey.pageDown, shift: true): () =>
-          _moveSelectionByKey(_pageDelta(true), true),
-      const SingleActivator(LogicalKeyboardKey.home, shift: true): () =>
-          _moveSelectionByKey(-all(), true),
-      const SingleActivator(LogicalKeyboardKey.end, shift: true): () =>
-          _moveSelectionByKey(all(), true),
-      const SingleActivator(LogicalKeyboardKey.enter): _openSelectedDirectory,
-      const SingleActivator(LogicalKeyboardKey.numpadEnter):
-          _openSelectedDirectory,
-    };
-  }
-
-  void _openSelectedDirectory() {
-    final items = selectedItems.items;
-    if (items.length != 1 || items.first.isFile) return;
-    controller.openDirectory(items.first.path);
-    selectedItems.clear();
-  }
-
-  List<Entry> _filteredEntries() {
-    final entries = controller.directory.value.entries;
-    return _searchText.isNotEmpty
-        ? entries.where((element) {
-            return element.name.contains(_searchText.value);
-          }).toList(growable: false)
-        : entries;
-  }
-
-  int _pageDelta(bool down) {
-    final entries = _filteredEntries();
-    final items = selectedItems.items;
-    final index = items.isEmpty ? -1 : entries.indexOf(items.last);
-    final position = _fileListScrollController.position;
-    final first = (position.pixels / kDesktopFileTransferRowHeight).ceil();
-    final last = ((position.pixels + position.viewportDimension) /
-                kDesktopFileTransferRowHeight)
-            .floor() -
-        1;
-    return pageDelta(
-        index >= 0 ? index : (down ? -1 : entries.length), first, last, down);
-  }
-
-  void _moveSelectionByKey(int delta, bool extend) {
-    final filteredEntries = _filteredEntries();
-    final selection =
-        navigateSelection(filteredEntries, selectedItems.items, delta, extend);
-    if (selection.isEmpty) return;
-    selectedItems.items.assignAll(selection.where((e) => !e.isDrive));
-    final position = _fileListScrollController.position;
-    final top =
-        filteredEntries.indexOf(selection.last) * kDesktopFileTransferRowHeight;
-    final bottom = top + kDesktopFileTransferRowHeight;
-    if (top < position.pixels) {
-      _fileListScrollController.jumpTo(top);
-    } else if (bottom > position.pixels + position.viewportDimension) {
-      _fileListScrollController.jumpTo(bottom - position.viewportDimension);
-    }
   }
 
   void _onSelectedChanged(SelectedItems selectedItems, List<Entry> entries,
@@ -1741,11 +1682,11 @@ class _FileManagerViewState extends State<FileManagerView> {
     if (isWindows && path == '/') {
       breadCrumbList.add(BreadCrumbItem(
           content: TextButton(
-                  child: buildWindowsThisPC(context),
-                  style: ButtonStyle(
-                      minimumSize: MaterialStateProperty.all(Size(0, 0))),
-                  onPressed: () => onPressed(['/']))
-              .marginSymmetric(horizontal: 4)));
+              child: buildWindowsThisPC(context),
+              style:
+                  ButtonStyle(minimumSize: WidgetStateProperty.all(Size(0, 0))),
+              onPressed: () =>
+                  onPressed(['/'])).marginSymmetric(horizontal: 4)));
     } else {
       final list = PathUtil.split(path, isWindows);
       breadCrumbList.addAll(
@@ -1754,7 +1695,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                 content: TextButton(
                   child: Text(e.value),
                   style: ButtonStyle(
-                    minimumSize: MaterialStateProperty.all(
+                    minimumSize: WidgetStateProperty.all(
                       Size(0, 0),
                     ),
                   ),
@@ -1820,36 +1761,6 @@ class _FileManagerViewState extends State<FileManagerView> {
   // openDirectory(String path, {bool isLocal = false}) {
   //   model.openDirectory(path, isLocal: isLocal);
   // }
-}
-
-/// Selection after a navigation key moves it by [delta] rows. A shift range is
-/// returned ordered from its anchor to the moved end, so the first and last
-/// items of [selected] stand for those two ends on the next press without
-/// separate state.
-@visibleForTesting
-List<Entry> navigateSelection(
-    List<Entry> entries, List<Entry> selected, int delta, bool extend) {
-  if (entries.isEmpty) return [];
-  final current = selected.isEmpty ? -1 : entries.indexOf(selected.last);
-  // With nothing selected, moving down starts above the first row and moving
-  // up below the last one, as the Sciter grid did.
-  final lead = current >= 0 ? current : (delta > 0 ? -1 : entries.length);
-  final next = (lead + delta).clamp(0, entries.length - 1);
-  if (!extend || current < 0) return [entries[next]];
-  final first = entries.indexOf(selected.first);
-  final anchor = first < 0 ? current : first;
-  final step = next < anchor ? -1 : 1;
-  return [for (var i = anchor; i != next + step; i += step) entries[i]];
-}
-
-/// Rows a PageUp/PageDown press moves from [lead] while rows [first]..[last]
-/// are fully visible: to that edge first, then a page further, as list views
-/// do.
-@visibleForTesting
-int pageDelta(int lead, int first, int last, bool down) {
-  final page = max(1, last - first);
-  if (down) return lead < last ? last - lead : page;
-  return lead > first ? first - lead : -page;
 }
 
 Widget buildWindowsThisPC(BuildContext context, [TextStyle? textStyle]) {

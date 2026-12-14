@@ -6,20 +6,22 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
-import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
+import 'package:flutter_hbb/desktop/widgets/uu/uu_controls.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
-import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/plugin/manager.dart';
+import 'package:flutter_hbb/plugin/widgets/desktop_settings.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -30,16 +32,24 @@ import '../../common/widgets/login.dart';
 
 const double _kTabWidth = 200;
 const double _kTabHeight = 42;
-const double _kCardFixedWidth = 540;
+/// 设置卡片的最大宽度。
+///
+/// 原来写死 540 且左对齐，窗口一拉宽右边就是一大片空白，看着很业余。
+/// 改成「不超过 720、在可用宽度里居中」，窄窗口自动缩。
+const double _kCardFixedWidth = 720;
 const double _kCardLeftMargin = 15;
 const double _kContentHMargin = 15;
 const double _kContentHSubMargin = _kContentHMargin + 33;
-const double _kCheckBoxLeftMargin = 10;
-const double _kRadioLeftMargin = 10;
+// 卡片标题左内边距是 _kContentHMargin，复选框/单选如果还用 10 会比标题
+// 往里缩 5px，一列控件看着就歪。统一成同一个值。
+const double _kCheckBoxLeftMargin = _kContentHMargin;
+const double _kRadioLeftMargin = _kContentHMargin;
 const double _kListViewBottomMargin = 15;
+/// 左侧「设置」页面标题字号（页面级标题，保留原大小）
 const double _kTitleFontSize = 20;
 const double _kContentFontSize = 15;
-const Color _accentColor = MyTheme.accent;
+/// 设置页的强调色。跟着 UU 主题走，深色下不再是 RustDesk 的固定蓝。
+Color _accentColorOf(BuildContext context) => UuPalette.of(context).brand;
 const String _kSettingPageControllerTag = 'settingPageController';
 const String _kSettingPageTabKeyTag = 'settingPageTabKey';
 
@@ -56,6 +66,7 @@ enum SettingsTabKey {
   safety,
   network,
   display,
+  plugin,
   account,
   printer,
   about,
@@ -63,9 +74,13 @@ enum SettingsTabKey {
 
 class DesktopSettingPage extends StatefulWidget {
   final SettingsTabKey initialTabkey;
+
+  /// 是否显示页面自带的左侧导航。
+  /// UU 布局里由主侧栏承担导航，这里传 false 只渲染内容区。
+  final bool showLeftNav;
+
   static final List<SettingsTabKey> tabKeys = [
-    if (bind.mainGetBuildinOption(key: kOptionHideGeneralSetting) != 'Y')
-      SettingsTabKey.general,
+    SettingsTabKey.general,
     if (!isWeb &&
         !bind.isOutgoingOnly() &&
         !bind.isDisableSettings() &&
@@ -75,15 +90,43 @@ class DesktopSettingPage extends StatefulWidget {
         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
       SettingsTabKey.network,
     if (!bind.isIncomingOnly()) SettingsTabKey.display,
+    if (!isWeb && !bind.isIncomingOnly() && bind.pluginFeatureIsEnabled())
+      SettingsTabKey.plugin,
     if (!bind.isDisableAccount()) SettingsTabKey.account,
     if (isWindows &&
-        !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
       SettingsTabKey.printer,
     SettingsTabKey.about,
   ];
 
-  DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
+  DesktopSettingPage({
+    Key? key,
+    required this.initialTabkey,
+    this.showLeftNav = true,
+  }) : super(key: key);
+
+  /// 当前选中的设置分页（UU 侧栏高亮用）。设置页没打开时返回 null。
+  static Rx<SettingsTabKey>? get currentTabRx {
+    if (Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+      return Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
+    }
+    return null;
+  }
+
+  /// 在创建设置页之前先注册/更新「当前分页」。
+  ///
+  /// UU 布局的侧栏在第一帧就要读这个 Rx 来决定哪一项高亮。原来的注册
+  /// 发生在 State 构造里，比侧栏的首次 build 晚，于是打开设置页时
+  /// 右侧已经是「常规」，左侧却一项都没选中。
+  static void primeSelectedTab(SettingsTabKey page) {
+    final idx = tabKeys.indexOf(page);
+    final target = tabKeys[idx == -1 ? 0 : idx];
+    if (Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+      Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag).value = target;
+    } else {
+      Get.put<Rx<SettingsTabKey>>(target.obs, tag: _kSettingPageTabKeyTag);
+    }
+  }
 
   @override
   State<DesktopSettingPage> createState() =>
@@ -95,8 +138,7 @@ class DesktopSettingPage extends StatefulWidget {
       if (index == -1) {
         return;
       }
-      if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag) &&
-          Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+      if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag)) {
         DesktopTabPage.onAddSetting(initialPage: page);
         PageController controller =
             Get.find<PageController>(tag: _kSettingPageControllerTag);
@@ -133,8 +175,15 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     if (initialIndex == -1) {
       initialIndex = 0;
     }
-    selectedTab = DesktopSettingPage.tabKeys[initialIndex].obs;
-    Get.put<Rx<SettingsTabKey>>(selectedTab, tag: _kSettingPageTabKeyTag);
+    if (Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+      // onAddSetting 已经注册过（侧栏首帧要用），这里复用同一个 Rx，
+      // 否则会换成一个新的实例，侧栏还在监听旧的。
+      selectedTab = Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
+      selectedTab.value = DesktopSettingPage.tabKeys[initialIndex];
+    } else {
+      selectedTab = DesktopSettingPage.tabKeys[initialIndex].obs;
+      Get.put<Rx<SettingsTabKey>>(selectedTab, tag: _kSettingPageTabKeyTag);
+    }
     controller = PageController(initialPage: initialIndex);
     Get.put<PageController>(controller, tag: _kSettingPageControllerTag);
     controller.addListener(() {
@@ -164,23 +213,17 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
       if (!mounted) {
         return;
       }
-      final blocked = await canBeBlocked();
-      if (!mounted) {
-        return;
-      }
-      _canBeBlocked.value = blocked;
+      _canBeBlocked.value = await canBeBlocked();
     });
   }
 
   @override
   void dispose() {
-    _videoConnTimer?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
     Get.delete<PageController>(tag: _kSettingPageControllerTag);
     Get.delete<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
-    // Get.delete does not dispose a plain ChangeNotifier.
-    controller.dispose();
-    super.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _videoConnTimer?.cancel();
   }
 
   List<_TabInfo> _settingTabs() {
@@ -202,6 +245,10 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
         case SettingsTabKey.display:
           settingTabs.add(_TabInfo(tab, 'Display',
               Icons.desktop_windows_outlined, Icons.desktop_windows));
+          break;
+        case SettingsTabKey.plugin:
+          settingTabs.add(_TabInfo(
+              tab, 'Plugin', Icons.extension_outlined, Icons.extension));
           break;
         case SettingsTabKey.account:
           settingTabs.add(
@@ -235,6 +282,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           break;
         case SettingsTabKey.display:
           children.add(const _Display());
+          break;
+        case SettingsTabKey.plugin:
+          children.add(const _Plugin());
           break;
         case SettingsTabKey.account:
           children.add(const _Account());
@@ -277,19 +327,21 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   Widget build(BuildContext context) {
     super.build(context);
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       body: _buildBlock(
         children: <Widget>[
-          SizedBox(
-            width: _kTabWidth,
-            child: Column(
-              children: [
-                _header(context),
-                Flexible(child: _listView(tabs: _settingTabs())),
-              ],
+          if (widget.showLeftNav) ...[
+            SizedBox(
+              width: _kTabWidth,
+              child: Column(
+                children: [
+                  _header(context),
+                  Flexible(child: _listView(tabs: _settingTabs())),
+                ],
+              ),
             ),
-          ),
-          const VerticalDivider(width: 1),
+            const VerticalDivider(width: 1),
+          ],
           Expanded(
             child: Container(
               color: Theme.of(context).scaffoldBackgroundColor,
@@ -309,8 +361,8 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     final settingsText = Text(
       translate('Settings'),
       textAlign: TextAlign.left,
-      style: const TextStyle(
-        color: _accentColor,
+      style: TextStyle(
+        color: _accentColorOf(context),
         fontSize: _kTitleFontSize,
         fontWeight: FontWeight.w400,
       ),
@@ -355,6 +407,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   Widget _listItem({required _TabInfo tab}) {
     return Obx(() {
       bool selected = tab.key == selectedTab.value;
+      final accent = _accentColorOf(context);
       return SizedBox(
         width: _kTabWidth,
         height: _kTabHeight,
@@ -373,17 +426,17 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
             Container(
               width: 4,
               height: _kTabHeight * 0.7,
-              color: selected ? _accentColor : null,
+              color: selected ? accent : null,
             ),
             Icon(
               selected ? tab.selected : tab.unselected,
-              color: selected ? _accentColor : null,
+              color: selected ? accent : null,
               size: 20,
             ).marginOnly(left: 13, right: 10),
             Text(
               translate(tab.label),
               style: TextStyle(
-                  color: selected ? _accentColor : null,
+                  color: selected ? accent : null,
                   fontWeight: FontWeight.w400,
                   fontSize: _kContentFontSize),
             ),
@@ -407,7 +460,6 @@ class _GeneralState extends State<_General> {
   final RxBool serviceStop =
       isWeb ? RxBool(false) : Get.find<RxBool>(tag: 'stop-service');
   RxBool serviceBtnEnabled = true.obs;
-  final GlobalKey _minToolbarOptionKey = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
@@ -422,48 +474,9 @@ class _GeneralState extends State<_General> {
         if (!isWeb) audio(context),
         if (!isWeb) record(context),
         if (!isWeb) WaylandCard(),
-        other(),
-        if (!bind.isIncomingOnly()) keyboardShortcuts(),
+        other()
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
-  }
-
-  Widget keyboardShortcuts() {
-    // The bindings JSON (LocalConfig key `keyboard-shortcuts`) holds three
-    // flags + the bindings list: {enabled, pass_through, bindings}. When the
-    // master is off, the pass-through toggle and the Configure entry are
-    // hidden — both are meaningless without an active matcher.
-    return StatefulBuilder(builder: (context, setLocalState) {
-      final enabled = ShortcutModel.isEnabled();
-      return _Card(title: 'Keyboard shortcuts', children: [
-        _OptionCheckBox(
-          context,
-          'Enable keyboard shortcuts in remote session',
-          kShortcutLocalConfigKey,
-          isServer: false,
-          optGetter: ShortcutModel.isEnabled,
-          optSetter: (_, v) async {
-            await ShortcutModel.setEnabled(v);
-            setLocalState(() {});
-          },
-        ),
-        if (enabled) ...[
-          _OptionCheckBox(
-            context,
-            'Pass-through to remote',
-            kShortcutLocalConfigKey,
-            isServer: false,
-            optGetter: ShortcutModel.isPassThrough,
-            optSetter: (_, v) async {
-              await ShortcutModel.setPassThrough(v);
-              setLocalState(() {});
-            },
-            trailing: const InfoTooltipIcon(tipKey: 'shortcut-passthrough-tip'),
-          ),
-          _ShortcutsConfigureRow(),
-        ],
-      ]);
-    });
   }
 
   Widget theme() {
@@ -498,75 +511,36 @@ class _GeneralState extends State<_General> {
       return const Offstage();
     }
 
-    final hideStopService =
-        bind.mainGetBuildinOption(key: kOptionHideStopService) == 'Y';
-
-    return Obx(() {
-      if (hideStopService && !serviceStop.value) {
-        return const Offstage();
-      }
-
-      return _Card(title: 'Service', children: [
-        _Button(serviceStop.value ? 'Start' : 'Stop', () {
-          () async {
-            serviceBtnEnabled.value = false;
-            await start_service(serviceStop.value);
-            // enable the button after 1 second
-            Future.delayed(const Duration(seconds: 1), () {
-              serviceBtnEnabled.value = true;
-            });
-          }();
-        }, enabled: serviceBtnEnabled.value)
-      ]);
-    });
+    return _Card(title: 'Service', children: [
+      Obx(() => _Button(serviceStop.value ? 'Start' : 'Stop', () {
+            () async {
+              serviceBtnEnabled.value = false;
+              await start_service(serviceStop.value);
+              // enable the button after 1 second
+              Future.delayed(const Duration(seconds: 1), () {
+                serviceBtnEnabled.value = true;
+              });
+            }();
+          }, enabled: serviceBtnEnabled.value))
+    ]);
   }
 
   Widget other() {
-    final incomingOnly = bind.isIncomingOnly();
-    final outgoingOnly = bind.isOutgoingOnly();
-    final showAutoUpdate = (isWindows && bind.mainIsInstalled()) ||
-    (isMacOS && bind.mainIsInstalled() && bind.mainIsInstalledDaemon(prompt: false) && !bind.isCustomClient());
+    final showAutoUpdate =
+        isWindows && bind.mainIsInstalled() && !bind.isCustomClient();
     final children = <Widget>[
-      if (!isWeb && isWindows && !incomingOnly)
-        _OptionCheckBox(
-          context,
-          'Enable Unicode input',
-          kOptionAllowUnicodeInput,
-          isServer: false,
-          trailing: const InfoTooltipIcon(tipKey: 'unicode-input-tip'),
-        ),
-      if (!isWeb && !incomingOnly)
+      if (!isWeb && !bind.isIncomingOnly())
         _OptionCheckBox(context, 'Confirm before closing multiple tabs',
             kOptionEnableConfirmClosingTabs,
             isServer: false),
-      if (!incomingOnly)
-        _OptionCheckBox(
-          context,
-          'allow-remote-toolbar-docking-any-edge',
-          kOptionAllowMultiEdgeToolbarDock,
-          isServer: false,
-          update: (_) {
-            reloadAllWindows();
-          },
-        ),
-      if (!isWeb && !outgoingOnly)
-        _OptionCheckBox(context, 'Adaptive bitrate', kOptionEnableAbr),
+      _OptionCheckBox(context, 'Adaptive bitrate', kOptionEnableAbr),
       if (!isWeb) wallpaper(),
-      if (!isWeb && !incomingOnly) ...[
+      if (!isWeb && !bind.isIncomingOnly()) ...[
         _OptionCheckBox(
           context,
           'Open connection in new tab',
           kOptionOpenNewConnInTabs,
           isServer: false,
-        ),
-        Tooltip(
-          message: translate('port-forward-mux-tip'),
-          child: _OptionCheckBox(
-            context,
-            'Reuse one connection for port forwarding',
-            kOptionEnablePortForwardMux,
-            isServer: false,
-          ),
         ),
         // though this is related to GUI, but opengl problem affects all users, so put in config rather than local
         if (isLinux)
@@ -600,58 +574,44 @@ class _GeneralState extends State<_General> {
               isServer: false,
             ),
           ),
-      ],
-      if (!isWeb && !bind.isCustomClient())
-        _OptionCheckBox(
-          context,
-          'Check for software update on startup',
-          kOptionEnableCheckUpdate,
-          isServer: false,
-        ),
-      if (showAutoUpdate)
-        _OptionCheckBox(
-          context,
-          'Auto update',
-          kOptionAllowAutoUpdate,
-          isServer: true,
-        ),
-      if (isWindows && !outgoingOnly)
-        _OptionCheckBox(
-          context,
-          'Capture screen using DirectX',
-          kOptionDirectxCapture,
-        ),
-      if (!isWeb && !incomingOnly) ...[
-        _OptionCheckBox(
-          context,
-          'Enable TCP hole punching',
-          kOptionEnableTcpPunch,
-          isServer: false,
-        ),
-        _OptionCheckBox(
-          context,
-          'Enable UDP hole punching',
-          kOptionEnableUdpPunch,
-          isServer: false,
-        ),
-        _OptionCheckBox(
-          context,
-          'Enable IPv6 P2P connection',
-          kOptionEnableIpv6Punch,
-          isServer: false,
-        ),
-      ],
-      if (!incomingOnly) ...webrtcOptions(context),
-      if (!isWeb && !incomingOnly)
-        Tooltip(
-          message: translate('sync-clipboard-between-sessions-tip'),
-          child: _OptionCheckBox(
+        if (!isWeb && !bind.isCustomClient())
+          _OptionCheckBox(
             context,
-            'Sync clipboard between sessions',
-            kOptionAllowSyncClipboardBetweenSessions,
+            'Check for software update on startup',
+            kOptionEnableCheckUpdate,
             isServer: false,
           ),
-        ),
+        if (showAutoUpdate)
+          _OptionCheckBox(
+            context,
+            'Auto update',
+            kOptionAllowAutoUpdate,
+            isServer: true,
+          ),
+        // 更新源选择：国内直连 GitHub API 经常不通，给几个镜像备选。
+        // auto 会按内置顺序逐个尝试（直连 -> gh-proxy -> ghproxy.net）。
+        if (!isWeb && !bind.isCustomClient()) _UpdateSourcePicker(),
+        if (isWindows && !bind.isOutgoingOnly())
+          _OptionCheckBox(
+            context,
+            'Capture screen using DirectX',
+            kOptionDirectxCapture,
+          ),
+        if (!bind.isIncomingOnly()) ...[
+          _OptionCheckBox(
+            context,
+            'Enable UDP hole punching',
+            kOptionEnableUdpPunch,
+            isServer: false,
+          ),
+          _OptionCheckBox(
+            context,
+            'Enable IPv6 P2P connection',
+            kOptionEnableIpv6Punch,
+            isServer: false,
+          ),
+        ],
+      ],
     ];
 
     // Add client-side wakelock option for desktop platforms
@@ -664,6 +624,10 @@ class _GeneralState extends State<_General> {
       ));
     }
 
+    if (!isWeb && bind.mainShowOption(key: kOptionAllowLinuxHeadless)) {
+      children.add(_OptionCheckBox(
+          context, 'Allow linux headless', kOptionAllowLinuxHeadless));
+    }
     if (!bind.isDisableAccount()) {
       children.add(_OptionCheckBox(
         context,
@@ -677,47 +641,6 @@ class _GeneralState extends State<_General> {
           }
           await mainSetLocalBoolOption(key, value);
         },
-      ));
-    }
-    children.add(_OptionCheckBox(
-      context,
-      'Show monitor switch button on the main toolbar',
-      kOptionAllowMonitorSwitchMainToolbar,
-      isServer: false,
-      update: (enabled) async {
-        if (!enabled) {
-          await mainSetLocalBoolOption(
-              kOptionAllowMonitorSwitchMinToolbar, false);
-        }
-        if (mounted) setState(() {});
-        reloadAllWindows();
-        if (enabled) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            final ctx = _minToolbarOptionKey.currentContext;
-            if (ctx != null) {
-              Scrollable.ensureVisible(
-                ctx,
-                alignment: 0.5,
-                duration: const Duration(milliseconds: 250),
-                curve: Curves.easeInOut,
-              );
-            }
-          });
-        }
-      },
-    ));
-    if (mainGetLocalBoolOptionSync(kOptionAllowMonitorSwitchMainToolbar)) {
-      children.add(KeyedSubtree(
-        key: _minToolbarOptionKey,
-        child: _OptionCheckBox(
-          context,
-          'Show on the minimized toolbar',
-          kOptionAllowMonitorSwitchMinToolbar,
-          isServer: false,
-          update: (_) {
-            reloadAllWindows();
-          },
-        ).marginOnly(left: _kCheckBoxLeftMargin * 3),
       ));
     }
     return _Card(title: 'Other', children: children);
@@ -931,85 +854,6 @@ class _GeneralState extends State<_General> {
       ).marginOnly(left: _kContentHMargin);
     });
   }
-
-  // How long an already-connected relay is held back to give the direct WebRTC
-  // attempt a chance to win. It only means anything while WebRTC is on, so it
-  // follows the checkbox as an indented sub-option and is hidden outright when
-  // the box is clear — the shape `directIp` uses for its port.
-  List<Widget> webrtcOptions(BuildContext context) {
-    final stored = bind.mainGetLocalOption(key: kOptionRelayFallbackDelay);
-    final controller = TextEditingController(text: stored);
-    // What the field holds against what is saved. Apply is offered only while
-    // the two differ, so an untouched field shows no button at all, and neither
-    // does one typed back to its saved value or cleared when nothing was saved
-    // — the state an "edited" flag alone would still call dirty.
-    final typed = RxString(stored);
-    final saved = RxString(stored);
-    return [
-      _OptionCheckBox(
-        context,
-        'Enable WebRTC P2P connection',
-        kOptionEnableWebrtc,
-        isServer: false,
-        update: (_) => setState(() {}),
-      ),
-      () {
-        final enabled = mainGetLocalBoolOptionSync(kOptionEnableWebrtc);
-        final isOptFixed = isOptionFixed(kOptionRelayFallbackDelay);
-        return Offstage(
-          offstage: !enabled,
-          child: Tooltip(
-            message: translate('relay-fallback-delay-tip'),
-            child: _SubLabeledWidget(
-              context,
-              'Relay fallback delay in seconds',
-              Row(children: [
-                SizedBox(
-                  width: 95,
-                  child: TextField(
-                    controller: controller,
-                    enabled: enabled && !isOptFixed,
-                    onChanged: (v) => typed.value = v,
-                    inputFormatters: [
-                      // Seconds, at most one decimal. Clearing the field is
-                      // allowed and restores the built-in default.
-                      FilteringTextInputFormatter.allow(
-                          RegExp(r'^([0-9]|[1-9][0-9])(\.[0-9]?)?$')),
-                    ],
-                    decoration: const InputDecoration(
-                      hintText: '2.5',
-                      contentPadding:
-                          EdgeInsets.symmetric(vertical: 12, horizontal: 12),
-                    ),
-                  ).workaroundFreezeLinuxMint().marginOnly(right: 15),
-                ),
-                Obx(() => Offstage(
-                      offstage: typed.value.trim() == saved.value.trim(),
-                      child: ElevatedButton(
-                        onPressed: enabled &&
-                                !isOptFixed &&
-                                !typed.value.trim().endsWith('.') &&
-                                double.tryParse(typed.value.trim()) != 0
-                            ? () async {
-                                final v = controller.text.trim();
-                                await bind.mainSetLocalOption(
-                                    key: kOptionRelayFallbackDelay, value: v);
-                                if (controller.text != v) controller.text = v;
-                                typed.value = v;
-                                saved.value = v;
-                              }
-                            : null,
-                        child: Text(translate('Apply')),
-                      ),
-                    ))
-              ]),
-              enabled: enabled && !isOptFixed,
-            ),
-          ),
-        );
-      }(),
-    ];
-  }
 }
 
 enum _AccessMode {
@@ -1047,6 +891,8 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               child: Column(children: [
                 permissions(context),
                 password(context),
+                if (!isWeb) const _PrivacyModeCard(),
+                trustedDevicesCard(context),
                 _Card(title: '2FA', children: [tfa()]),
                 if (!isChangeIdDisabled())
                   _Card(title: 'ID', children: [changeId()]),
@@ -1144,57 +990,44 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
         },
       ).marginOnly(left: _kCheckBoxLeftMargin + 30);
 
-      final trust = Row(
-        children: [
-          Flexible(
-            child: Tooltip(
-              waitDuration: Duration(milliseconds: 300),
-              message: translate("enable-trusted-devices-tip"),
-              child: _OptionCheckBox(context, "Enable trusted devices",
-                  kOptionEnableTrustedDevices,
-                  optSetter: (key, value) async {
-                try {
-                  await mainSetBoolOption(key, value);
-                } catch (error) {
-                  showToast(error.toString());
-                }
-              },
-                  enabled: !locked, update: (v) {
-                setState(() {});
-              }),
-            ),
-          ),
-          if (mainGetBoolOptionSync(kOptionEnableTrustedDevices))
-            ElevatedButton(
-                onPressed: locked
-                    ? null
-                    : () {
-                        manageTrustedDeviceDialog();
-                      },
-                child: Text(translate('Manage trusted devices')))
-        ],
-      ).marginOnly(left: 30);
-
       return Column(
-        children: [
-          tfa,
-          bot,
-          trust,
-          if (mainGetBoolOptionSync(kOptionEnableTrustedDevices))
-            trustedDeviceExpiration(
-              enabled: !locked,
-              onChanged: () {
-                if (mounted) setState(() {});
-              },
-            ).marginOnly(
-              left: _kCheckBoxLeftMargin + 20 + _kContentHSubMargin,
-              top: _kContentHMargin,
-            ),
-        ],
+        children: [tfa, bot],
       );
     }
 
     return tmpWrapper();
+  }
+
+  /// 可信设备卡片：开关 + 管理入口。
+  ///
+  /// 原来这一项埋在 2FA 卡片里，只有一个复选框和一个小按钮，
+  /// 用户根本不知道它是干什么的。拆成独立卡片后可以写清楚规则：
+  /// 2FA 登录成功的设备自动加入，90 天后过期。
+  Widget trustedDevicesCard(BuildContext context) {
+    final enabled = mainGetBoolOptionSync(kOptionEnableTrustedDevices);
+    return _Card(title: 'Trusted devices', children: [
+      UuSwitchRow(
+        title: translate('Enable trusted devices'),
+        subtitle: translate('enable-trusted-devices-tip'),
+        icon: Icons.verified_user_outlined,
+        value: enabled,
+        onChanged: locked
+            ? null
+            : (v) async {
+                await mainSetBoolOption(kOptionEnableTrustedDevices, v);
+                setState(() {});
+              },
+      ),
+      const UuRowDivider(),
+      UuSettingRow(
+        title: translate('Manage trusted devices'),
+        subtitle: translate('trusted-devices-manage-tip'),
+        icon: Icons.devices_other,
+        trailing: Icon(Icons.chevron_right,
+            size: 18, color: UuPalette.of(context).textTertiary),
+        onTap: locked ? null : () => manageTrustedDeviceDialog(),
+      ),
+    ]);
   }
 
   Widget changeId() {
@@ -1287,10 +1120,6 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               _OptionCheckBox(context, 'Enable blocking user input',
                   kOptionEnableBlockInput,
                   enabled: enabled, fakeValue: fakeValue),
-            if (bind.mainSupportedPrivacyModeImpls() != '[]')
-              _OptionCheckBox(
-                  context, 'Enable privacy mode', kOptionEnablePrivacyMode,
-                  enabled: enabled, fakeValue: fakeValue),
             _OptionCheckBox(context, 'Enable remote configuration modification',
                 kOptionAllowRemoteConfigModification,
                 enabled: enabled, fakeValue: fakeValue),
@@ -1338,9 +1167,8 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                             if (value ==
                                     passwordValues[passwordKeys
                                         .indexOf(kUsePermanentPassword)] &&
-                                (await bind.mainGetCommon(
-                                        key: "permanent-password-set")) !=
-                                    "true") {
+                                (await bind.mainGetPermanentPassword())
+                                    .isEmpty) {
                               if (isChangePermanentPasswordDisabled()) {
                                 await callback();
                                 return;
@@ -1467,7 +1295,6 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           reverse: true, enabled: enabled),
       ...directIp(context),
       whitelist(),
-      idWhitelist(),
       ...autoDisconnect(context),
       _OptionCheckBox(context, 'keep-awake-during-incoming-sessions-label',
           kOptionKeepAwakeDuringIncomingSessions,
@@ -1623,52 +1450,6 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     }
 
     return tmpWrapper();
-  }
-
-  Widget idWhitelist() {
-    bool enabled = !locked;
-    RxBool hasIdWhitelist = idWhitelistNotEmpty().obs;
-    update() async {
-      hasIdWhitelist.value = idWhitelistNotEmpty();
-    }
-
-    onChanged(bool? checked) async {
-      changeIdWhiteList(callback: update);
-    }
-
-    final isOptFixed = isOptionFixed(kOptionIdWhitelist);
-    return GestureDetector(
-      child: Tooltip(
-        message: translate('id_whitelist_tip'),
-        child: Obx(() => Row(
-              children: [
-                Checkbox(
-                        value: hasIdWhitelist.value,
-                        onChanged: enabled && !isOptFixed ? onChanged : null)
-                    .marginOnly(right: 5),
-                Offstage(
-                  offstage: !hasIdWhitelist.value,
-                  child: MouseRegion(
-                    child: const Icon(Icons.warning_amber_rounded,
-                            color: Color.fromARGB(255, 255, 204, 0))
-                        .marginOnly(right: 5),
-                    cursor: SystemMouseCursors.click,
-                  ),
-                ),
-                Expanded(
-                    child: Text(
-                  translate('Use ID whitelisting'),
-                  style: TextStyle(color: disabledTextColor(context, enabled)),
-                ))
-              ],
-            )),
-      ),
-      onTap: enabled
-          ? () {
-              onChanged(!hasIdWhitelist.value);
-            }
-          : null,
-    ).marginOnly(left: _kCheckBoxLeftMargin);
   }
 
   Widget hide_cm(bool enabled) {
@@ -1891,7 +1672,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
             );
 
       return ListTile(
-        leading: Icon(icon, color: _accentColor),
+        leading: Icon(icon, color: _accentColorOf(context)),
         title: titleWidget,
         enabled: !locked,
         onTap: onTap,
@@ -2005,23 +1786,6 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
   }
 }
 
-bool shouldShowKeyboardModeSetting() {
-  if (isWeb) return true;
-  final supportedInputSources = bind.mainSupportedInputSource();
-  if (supportedInputSources.isEmpty) return false;
-  try {
-    final sources = jsonDecode(supportedInputSources);
-    return sources is List &&
-        sources.any((source) =>
-            source is List &&
-            source.isNotEmpty &&
-            source.first != 'Input source 2');
-  } on FormatException catch (e) {
-    debugPrint('Failed to decode supported input sources: $e');
-    return false;
-  }
-}
-
 class _Display extends StatefulWidget {
   const _Display({Key? key}) : super(key: key);
 
@@ -2039,8 +1803,6 @@ class _DisplayState extends State<_Display> {
       imageQuality(context),
       codec(context),
       if (isDesktop) trackpadSpeed(context),
-      if (shouldShowKeyboardModeSetting()) keyboardMode(),
-      if (!isWeb) privacyModeImpl(context),
       other(context),
     ]).marginOnly(bottom: _kListViewBottomMargin);
   }
@@ -2171,26 +1933,6 @@ class _DisplayState extends State<_Display> {
     ]);
   }
 
-  Widget keyboardMode() {
-    return _Card(title: 'Keyboard mode', children: [
-      ComboBox(
-        keys: [kKeyMapMode, kKeyTranslateMode, kKeyLegacyMode],
-        values: [
-          translate('Map mode'),
-          translate('Translate mode'),
-          translate('Legacy mode'),
-        ],
-        initialKey: bind.mainGetUserDefaultOption(key: kOptionKeyboardMode),
-        enabled: !isOptionFixed(kOptionKeyboardMode),
-        onChanged: (mode) async {
-          await bind.mainSetUserDefaultOption(
-              key: kOptionKeyboardMode, value: mode);
-          if (mounted) setState(() {});
-        },
-      ).marginOnly(left: _kContentHMargin),
-    ]);
-  }
-
   Widget codec(BuildContext context) {
     onChanged(String value) async {
       await bind.mainSetUserDefaultOption(
@@ -2248,50 +1990,15 @@ class _DisplayState extends State<_Display> {
     ]);
   }
 
-  Widget privacyModeImpl(BuildContext context) {
-    final supportedPrivacyModeImpls = bind.mainSupportedPrivacyModeImpls();
-    late final List<dynamic> privacyModeImpls;
-    try {
-      privacyModeImpls = jsonDecode(supportedPrivacyModeImpls);
-    } catch (e) {
-      debugPrint('failed to parse supported privacy mode impls, err=$e');
-      return Offstage();
-    }
-    if (privacyModeImpls.length < 2) {
-      return Offstage();
-    }
-
-    final key = 'privacy-mode-impl-key';
-    onChanged(String value) async {
-      await bind.mainSetOption(key: key, value: value);
-      setState(() {});
-    }
-
-    String groupValue = bind.mainGetOptionSync(key: key);
-    if (groupValue.isEmpty) {
-      groupValue = bind.mainDefaultPrivacyModeImpl();
-    }
-    return _Card(
-      title: 'Privacy mode',
-      children: privacyModeImpls.map((impl) {
-        final d = impl as List<dynamic>;
-        return _Radio(context,
-            value: d[0] as String,
-            groupValue: groupValue,
-            label: d[1] as String,
-            onChanged: onChanged);
-      }).toList(),
-    );
-  }
-
   Widget otherRow(String label, String key) {
-    final value = getOtherDefaultSettingOption(key) == 'Y';
-    final isOptFixed = isOtherDefaultSettingReadOnly(key);
+    final value = bind.mainGetUserDefaultOption(key: key) == 'Y';
+    final isOptFixed = isOptionFixed(key);
     onChanged(bool b) async {
-      await setOtherDefaultSettingOption(
-        key,
-        b ? 'Y' : (key == kOptionEnableFileCopyPaste ? 'N' : defaultOptionNo),
-      );
+      await bind.mainSetUserDefaultOption(
+          key: key,
+          value: b
+              ? 'Y'
+              : (key == kOptionEnableFileCopyPaste ? 'N' : defaultOptionNo));
       setState(() {});
     }
 
@@ -2338,9 +2045,7 @@ class _AccountState extends State<_Account> {
 
   Widget accountAction() {
     return Obx(() => _Button(
-        gFFI.userModel.userName.value.isEmpty
-            ? 'Login'
-            : '${translate('Logout')} (${gFFI.userModel.accountLabelWithHandle})',
+        gFFI.userModel.userName.value.isEmpty ? 'Login' : 'Logout',
         () => {
               gFFI.userModel.userName.value.isEmpty
                   ? loginDialog()
@@ -2349,64 +2054,23 @@ class _AccountState extends State<_Account> {
   }
 
   Widget useInfo() {
+    text(String key, String value) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: SelectionArea(child: Text('${translate(key)}: $value'))
+            .marginSymmetric(vertical: 4),
+      );
+    }
+
     return Obx(() => Offstage(
           offstage: gFFI.userModel.userName.value.isEmpty,
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Builder(builder: (context) {
-              final avatarWidget = _buildUserAvatar();
-              return Row(
-                children: [
-                  if (avatarWidget != null) avatarWidget,
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          gFFI.userModel.displayNameOrUserName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        SelectionArea(
-                          child: Text(
-                            '@${gFFI.userModel.userName.value}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color:
-                                  Theme.of(context).textTheme.bodySmall?.color,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            }),
+          child: Column(
+            children: [
+              text('Username', gFFI.userModel.userName.value),
+              // text('Group', gFFI.groupModel.groupName.value),
+            ],
           ),
         )).marginOnly(left: 18, top: 16);
-  }
-
-  Widget? _buildUserAvatar() {
-    // Resolve relative avatar path at display time
-    final avatar =
-        bind.mainResolveAvatarUrl(avatar: gFFI.userModel.avatar.value);
-    return buildAvatarWidget(
-      avatar: avatar,
-      size: 44,
-    );
   }
 }
 
@@ -2461,8 +2125,51 @@ class _CheckboxState extends State<_Checkbox> {
   }
 }
 
+class _Plugin extends StatefulWidget {
+  const _Plugin({Key? key}) : super(key: key);
+
+  @override
+  State<_Plugin> createState() => _PluginState();
+}
+
+class _PluginState extends State<_Plugin> {
+  @override
+  Widget build(BuildContext context) {
+    bind.pluginListReload();
+    final scrollController = ScrollController();
+    return ChangeNotifierProvider.value(
+      value: pluginManager,
+      child: Consumer<PluginManager>(builder: (context, model, child) {
+        return ListView(
+          controller: scrollController,
+          children: model.plugins.map((entry) => pluginCard(entry)).toList(),
+        ).marginOnly(bottom: _kListViewBottomMargin);
+      }),
+    );
+  }
+
+  Widget pluginCard(PluginInfo plugin) {
+    return ChangeNotifierProvider.value(
+      value: plugin,
+      child: Consumer<PluginInfo>(
+        builder: (context, model, child) => DesktopSettingsCard(plugin: model),
+      ),
+    );
+  }
+
+  Widget accountAction() {
+    return Obx(() => _Button(
+        gFFI.userModel.userName.value.isEmpty ? 'Login' : 'Logout',
+        () => {
+              gFFI.userModel.userName.value.isEmpty
+                  ? loginDialog()
+                  : logOutConfirmDialog()
+            }));
+  }
+}
+
 class _Printer extends StatefulWidget {
-  const _Printer({super.key});
+  const _Printer();
 
   @override
   State<_Printer> createState() => __PrinterState();
@@ -2623,20 +2330,17 @@ class _AboutState extends State<_About> {
       final version = await bind.mainGetVersion();
       final buildDate = await bind.mainGetBuildDate();
       final fingerprint = await bind.mainGetFingerprint();
-      final myId = await bind.mainGetMyId();
       return {
         'license': license,
         'version': version,
         'buildDate': buildDate,
-        'fingerprint': fingerprint,
-        'myId': myId
+        'fingerprint': fingerprint
       };
     }(), hasData: (data) {
       final license = data['license'].toString();
       final version = data['version'].toString();
       final buildDate = data['buildDate'].toString();
       final fingerprint = data['fingerprint'].toString();
-      final myId = data['myId'].toString();
       const linkStyle = TextStyle(decoration: TextDecoration.underline);
       final scrollController = ScrollController();
       return SingleChildScrollView(
@@ -2648,9 +2352,18 @@ class _AboutState extends State<_About> {
               const SizedBox(
                 height: 8.0,
               ),
-              SelectionArea(
-                  child: Text('${translate('Version')}: $version')
-                      .marginSymmetric(vertical: 4.0)),
+              // 版本号和「立即检查」同一行：这是用户最先看的地方，
+              // 单独占一行带标签又空又不对齐。
+              Row(
+                children: [
+                  SelectionArea(
+                      child: Text('${translate('Version')}: $version')),
+                  if (!isWeb && !bind.isCustomClient()) ...[
+                    const SizedBox(width: 12),
+                    Expanded(child: _CheckUpdateButton()),
+                  ],
+                ],
+              ).marginSymmetric(vertical: 4.0),
               SelectionArea(
                   child: Text('${translate('Build Date')}: $buildDate')
                       .marginSymmetric(vertical: 4.0)),
@@ -2658,9 +2371,6 @@ class _AboutState extends State<_About> {
                 SelectionArea(
                     child: Text('${translate('Fingerprint')}: $fingerprint')
                         .marginSymmetric(vertical: 4.0)),
-              SelectionArea(
-                  child: Text('${translate('ID')}: $myId')
-                      .marginSymmetric(vertical: 4.0)),
               InkWell(
                   onTap: () {
                     launchUrlString('https://rustdesk.com/privacy.html');
@@ -2677,8 +2387,26 @@ class _AboutState extends State<_About> {
                     translate('Website'),
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
+              // 项目仓库（也是发版和内置更新的来源）
+              // 只有真正的链接带下划线，「GitHub:」是普通文本
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('GitHub: '),
+                  InkWell(
+                    onTap: () {
+                      launchUrlString(
+                          'https://github.com/1474282816/rustdesk_horizon');
+                    },
+                    child: Text(
+                      'https://github.com/1474282816/rustdesk_horizon',
+                      style: linkStyle,
+                    ),
+                  ),
+                ],
+              ).marginSymmetric(vertical: 4.0),
               Container(
-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
+                decoration: BoxDecoration(color: _accentColorOf(context)),
                 padding:
                     const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
                 child: SelectionArea(
@@ -2689,7 +2417,7 @@ class _AboutState extends State<_About> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Copyright © ${DateTime.now().toString().substring(0, 4)} Purslane Tech Pte. Ltd.\n$license',
+                            'Copyright © ${DateTime.now().toString().substring(0, 4)} Purslane Ltd.\n$license',
                             style: const TextStyle(color: Colors.white),
                           ),
                           Text(
@@ -2716,40 +2444,165 @@ class _AboutState extends State<_About> {
 
 //#region components
 
+/// 隐私屏设置卡。
+///
+/// 原来只有一排「模式 1 / 模式 2」单选框，用户根本不知道该选哪个。
+/// 这里按 CrossDesk 的分组卡片重做：分段选择器 + 当前模式说明 +
+/// 「被连接时自动开启」开关，选项名称也在 Rust 语言包里改成了人话。
+class _PrivacyModeCard extends StatefulWidget {
+  const _PrivacyModeCard({Key? key}) : super(key: key);
+
+  @override
+  State<_PrivacyModeCard> createState() => _PrivacyModeCardState();
+}
+
+class _PrivacyModeCardState extends State<_PrivacyModeCard> {
+  @override
+  Widget build(BuildContext context) {
+    final p = UuPalette.of(context);
+    List<dynamic> impls;
+    try {
+      impls = jsonDecode(bind.mainSupportedPrivacyModeImpls());
+    } catch (e) {
+      debugPrint('failed to parse supported privacy mode impls, err=$e');
+      return Offstage();
+    }
+    if (impls.isEmpty) {
+      return Offstage();
+    }
+
+    const key = 'privacy-mode-impl-key';
+    const autoKey = 'privacy-mode-auto-on-connect';
+    var groupValue = bind.mainGetOptionSync(key: key);
+    if (groupValue.isEmpty) {
+      groupValue = bind.mainDefaultPrivacyModeImpl();
+    }
+    // 只认显式 'Y'：option2bool 把空值当成 true，用默认值判断会变成
+    // 「装完就自动开隐私屏」，这里必须按存储值判断。
+    final autoOn = bind.mainGetLocalOption(key: autoKey) == 'Y';
+
+    final desc = groupValue.contains('virtual_display')
+        ? translate('privacy-mode-desc-virtual')
+        : translate('privacy-mode-desc-overlay');
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: _kCardFixedWidth),
+        child: UuCard(
+          margin: const EdgeInsets.fromLTRB(
+              _kCardLeftMargin, 10, _kCardLeftMargin, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+          UuSectionHeader(
+            title: translate('privacy-mode-card-title'),
+            subtitle: translate('privacy-mode-card-desc'),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                UuTheme.spaceLg, 4, UuTheme.spaceLg, 6),
+            child: impls.length > 1
+                ? UuSegmented<String>(
+                    groupValue: groupValue,
+                    segments: impls
+                        .map((e) => UuSegment<String>(
+                              e[0] as String,
+                              translate(e[1] as String),
+                            ))
+                        .toList(),
+                    onChanged: (v) async {
+                      await bind.mainSetOption(key: key, value: v);
+                      setState(() {});
+                    },
+                  )
+                // 便携版没有虚拟显示器实现时只剩一种模式，
+                // 用一行说明代替分段控件，避免单个选项的空轨道。
+                : Container(
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: UuTheme.spaceMd),
+                    alignment: Alignment.centerLeft,
+                    decoration: BoxDecoration(
+                      color: p.sidebarBg,
+                      borderRadius: UuTheme.borderRadiusPill,
+                      border: Border.all(color: p.borderLight),
+                    ),
+                    child: Text(
+                      translate(impls.first[1] as String),
+                      style: TextStyle(
+                        fontSize: UuTheme.fontBody - 1,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                UuTheme.spaceLg, 0, UuTheme.spaceLg, 10),
+            child: Text(
+              desc,
+              style: TextStyle(
+                fontSize: UuTheme.fontCaption,
+                color: p.textTertiary,
+                height: 1.45,
+              ),
+            ),
+          ),
+          const UuRowDivider(indent: UuTheme.spaceLg),
+              UuSwitchRow(
+                title: translate('privacy-mode-auto-on-connect'),
+                subtitle: translate('privacy-mode-auto-on-connect-tip'),
+                icon: Icons.visibility_off_outlined,
+                value: autoOn,
+                onChanged: (v) async {
+                  await mainSetLocalBoolOption(autoKey, v);
+                  setState(() {});
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 // ignore: non_constant_identifier_names
 Widget _Card(
     {required String title,
     required List<Widget> children,
     List<Widget>? title_suffix}) {
-  return Row(
-    children: [
-      Flexible(
-        child: SizedBox(
-          width: _kCardFixedWidth,
-          child: Card(
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                        child: Text(
-                      translate(title),
-                      textAlign: TextAlign.start,
-                      style: const TextStyle(
-                        fontSize: _kTitleFontSize,
-                      ),
-                    )),
-                    ...?title_suffix
-                  ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
-                ...children
-                    .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
-              ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
+  // 居中 + 限宽：窗口宽时卡片不贴着左边、右边留一大片空白；
+  // 窗口窄时自动收缩到可用宽度。
+  return Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: _kCardFixedWidth),
+      // CrossDesk 的卡片语言：大圆角、1px 发丝边、无投影，
+      // 靠留白和字号层级区分内容，不再用 Material 默认的浮起卡片。
+      child: UuCard(
+        margin: const EdgeInsets.fromLTRB(
+            _kCardLeftMargin, 10, _kCardLeftMargin, 0),
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            UuSectionHeader(
+              title: translate(title),
+              trailing: (title_suffix == null || title_suffix.isEmpty)
+                  ? null
+                  : Row(mainAxisSize: MainAxisSize.min, children: title_suffix),
+            ),
+            // 子项自己带左内边距（_Button/_OptionCheckBox 等各自定义），
+            // 这里只补右边距，避免叠加成双倍缩进
+            ...children.map((e) => e.marginOnly(
+                  top: 2,
+                  right: _kContentHMargin,
+                )),
+            const SizedBox(height: 6),
+          ],
         ),
       ),
-    ],
+    ),
   );
 }
 
@@ -2766,8 +2619,6 @@ Widget _OptionCheckBox(
   bool isServer = true,
   bool Function()? optGetter,
   Future<void> Function(String, bool)? optSetter,
-  // Optional widget rendered between the label and the trailing space.
-  Widget? trailing,
 }) {
   getOpt() => optGetter != null
       ? optGetter()
@@ -2811,23 +2662,11 @@ Widget _OptionCheckBox(
             offstage: !ref.value || checkedIcon == null,
             child: checkedIcon?.marginOnly(right: 5),
           ),
-          // Without `trailing`, keep the original Expanded(Text) layout.
-          if (trailing == null)
-            Expanded(
-                child: Text(
-              translate(label),
-              style: TextStyle(color: disabledTextColor(context, enabled)),
-            ))
-          else ...[
-            Flexible(
+          Expanded(
               child: Text(
-                translate(label),
-                style: TextStyle(color: disabledTextColor(context, enabled)),
-              ),
-            ),
-            trailing,
-            const Spacer(),
-          ],
+            translate(label),
+            style: TextStyle(color: disabledTextColor(context, enabled)),
+          ))
         ],
       ),
     ).marginOnly(left: _kCheckBoxLeftMargin),
@@ -2869,6 +2708,205 @@ Widget _Radio<T>(BuildContext context,
     ).marginOnly(left: _kRadioLeftMargin),
     onTap: () => onChange2?.call(value),
   );
+}
+
+/// 「检查更新」按钮。
+///
+/// 点击后调 Rust 侧发起检查，结果由 `check_software_update_finish` 事件回传
+/// （status: update / latest / error）。之所以不做同步调用：检查要依次试
+/// GitHub 直连和两个镜像，国内网络下单次可能卡十几秒，同步会把 UI 冻住。
+class _CheckUpdateButton extends StatefulWidget {
+  @override
+  State<_CheckUpdateButton> createState() => _CheckUpdateButtonState();
+}
+
+class _CheckUpdateButtonState extends State<_CheckUpdateButton> {
+  static const _eventName = kCheckSoftwareUpdateFinish;
+  static const _handlerName = 'setting_page_check_update';
+
+  bool _checking = false;
+  String _result = '';
+  String _updateUrl = '';
+  Timer? _timeout;
+
+  @override
+  void initState() {
+    super.initState();
+    platformFFI.registerEventHandler(_eventName, _handlerName, (evt) async {
+      if (!mounted) return;
+      final status = evt['status'] as String? ?? '';
+      _timeout?.cancel();
+      // 启动时自动检查只推 update，不推 latest；这里只处理手动触发的结果。
+      setState(() {
+        _checking = false;
+        _updateUrl = '';
+        switch (status) {
+          case 'update':
+            final version = evt['version'] ?? '';
+            _updateUrl = evt['url'] as String? ?? '';
+            _result = '${translate('New version available')}: $version';
+            break;
+          case 'latest':
+            _result = translate('You are up to date');
+            break;
+          case 'error':
+            _result =
+                '${translate('Check failed')}: ${evt['message'] ?? ''}';
+            break;
+          default:
+            _result = '';
+        }
+      });
+    }, replace: true);
+  }
+
+  @override
+  void dispose() {
+    _timeout?.cancel();
+    platformFFI.unregisterEventHandler(_eventName, _handlerName);
+    super.dispose();
+  }
+
+  void _start() {
+    if (_checking) return;
+    setState(() {
+      _checking = true;
+      _result = '';
+      _updateUrl = '';
+    });
+    bind.mainCheckUpdateManual();
+    // 兜底：三个源全超时也要把按钮解开，否则用户只能重开设置页。
+    _timeout?.cancel();
+    _timeout = Timer(const Duration(seconds: 45), () {
+      if (!mounted || !_checking) return;
+      setState(() {
+        _checking = false;
+        _result = '${translate('Check failed')}: timeout';
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // 紧凑版：只有按钮 + 结果文字，和版本号同一行，不再单独占一行带标签
+    return Row(
+      children: [
+        SizedBox(
+          height: 26,
+          child: OutlinedButton(
+            onPressed: _checking ? null : _start,
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              minimumSize: const Size(0, 26),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: const TextStyle(fontSize: 12),
+            ),
+            child: _checking
+                ? const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(translate('Check now'),
+                    style: const TextStyle(fontSize: 12)),
+          ),
+        ),
+        if (_result.isNotEmpty)
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.only(left: 8),
+              // 发现新版本时让结果文字可点，直接跳 Release 页；
+              // 已是最新 / 检查失败则只显示文字。
+              child: _updateUrl.isEmpty
+                  ? Text(_result,
+                      style: const TextStyle(fontSize: 12),
+                      overflow: TextOverflow.ellipsis)
+                  : InkWell(
+                      onTap: () => handleUpdate(_updateUrl),
+                      child: Text(
+                        '$_result → ${translate('Update')}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          decoration: TextDecoration.underline,
+                          color: _accentColorOf(context),
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 更新源选择器。
+///
+/// 存在的原因：api.github.com 在国内经常连不上或被限流，
+/// 单一源会让更新检测长期失效。auto 会按顺序尝试直连和各镜像。
+class _UpdateSourcePicker extends StatefulWidget {
+  @override
+  State<_UpdateSourcePicker> createState() => _UpdateSourcePickerState();
+}
+
+class _UpdateSourcePickerState extends State<_UpdateSourcePicker> {
+  static const _options = <String, String>{
+    'auto': 'Auto (test all, pick fastest)',
+    'github': 'GitHub direct',
+    'gh-proxy.com': 'gh-proxy.com',
+    'ghproxy.net': 'ghproxy.net',
+    'ghfast.top': 'ghfast.top',
+    'gh.llkk.cc': 'gh.llkk.cc',
+    'github.moeyy.xyz': 'github.moeyy.xyz',
+    'ghproxy.cc': 'ghproxy.cc',
+    'gh-proxy.net': 'gh-proxy.net',
+  };
+
+  /// 兼容 1.0.9 及之前保存的旧值，避免升级后被当成 auto。
+  static const _legacyOptions = <String, String>{
+    'ghproxy': 'gh-proxy.com',
+    'mirror': 'ghproxy.net',
+  };
+
+  String _value = 'auto';
+
+  @override
+  void initState() {
+    super.initState();
+    final v = bind.mainGetLocalOption(key: kOptionUpdateSource);
+    final normalized = _legacyOptions[v] ?? v;
+    if (_options.containsKey(normalized)) _value = normalized;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _SubLabeledWidget(
+      context,
+      'Update source',
+      DropdownButton<String>(
+        value: _value,
+        isDense: true,
+        underline: const SizedBox.shrink(),
+        items: _options.entries
+            .map((e) => DropdownMenuItem<String>(
+                  value: e.key,
+                  // 镜像域名本身不翻译，但 Auto/GitHub direct 要跟界面语言走
+                  child: Text(
+                    e.key != 'auto' && e.key != 'github'
+                        ? e.value
+                        : translate(e.value),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ))
+            .toList(),
+        onChanged: (v) async {
+          if (v == null) return;
+          await bind.mainSetLocalOption(key: kOptionUpdateSource, value: v);
+          setState(() => _value = v);
+        },
+      ),
+    );
+  }
 }
 
 class WaylandCard extends StatefulWidget {
@@ -2936,19 +2974,6 @@ class _WaylandCardState extends State<WaylandCard> {
                 "true";
 
         final children = [
-          if (isLinux &&
-              bind.mainIsInstalled() &&
-              !bind.isOutgoingOnly() &&
-              !bind.isDisableSettings() &&
-              bind.mainGetCommonSync(key: 'is-drm-capture-supported') ==
-                  'true') ...[
-            _OptionCheckBox(
-                context, 'Use DRM screen capture', kOptionAllowDrmCapture),
-            Align(
-              alignment: Alignment.topLeft,
-              child: Text(translate('drm-capture-tip')),
-            ).marginOnly(left: _kCardLeftMargin),
-          ],
           if (restoreToken.isNotEmpty)
             _buildClearScreenSelection(context, restoreToken),
           if (hasShortcutsPermission)
@@ -2992,7 +3017,7 @@ class _WaylandCardState extends State<WaylandCard> {
       showConfirmMsgBox,
       tip: 'clear_Wayland_screen_selection_tip',
       style: ButtonStyle(
-        backgroundColor: MaterialStateProperty.all<Color>(
+        backgroundColor: WidgetStateProperty.all<Color>(
             Theme.of(context).colorScheme.error.withOpacity(0.75)),
       ),
     );
@@ -3102,13 +3127,17 @@ Widget _lock(
 ) {
   return Offstage(
       offstage: !locked,
-      child: Row(
-        children: [
-          Flexible(
-            child: SizedBox(
-              width: _kCardFixedWidth,
-              child: Card(
-                child: ElevatedButton(
+      // 和下面的设置卡片保持同一条中心线：限宽 720、左右各 15 的边距，
+      // 之前是左对齐的 720 宽卡片，看着比下面的卡片宽一截还不居中。
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _kCardFixedWidth),
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(
+                _kCardLeftMargin, 10, _kCardLeftMargin, 0),
+            child: Card(
+              margin: EdgeInsets.zero,
+              child: ElevatedButton(
                   child: SizedBox(
                       height: 25,
                       child: Row(
@@ -3131,11 +3160,10 @@ Widget _lock(
                       checkUnlockPinDialog(unlockPin, onUnlock);
                     }
                   },
-                ).marginSymmetric(horizontal: 2, vertical: 4),
-              ).marginOnly(left: _kCardLeftMargin),
-            ).marginOnly(top: 10),
+                ),
+            ),
           ),
-        ],
+        ),
       ));
 }
 
@@ -3242,37 +3270,6 @@ class _CountDownButtonState extends State<_CountDownButton> {
             },
       child: Text(
         _isButtonDisabled ? '$_countdownSeconds s' : translate(widget.text),
-      ),
-    );
-  }
-}
-
-// Tappable row that pushes the shortcut configuration page.
-class _ShortcutsConfigureRow extends StatelessWidget {
-  // ignore: unused_element
-  const _ShortcutsConfigureRow({Key? key}) : super(key: key);
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: () {
-        Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => const DesktopKeyboardShortcutsPage(),
-        ));
-      },
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(translate('Configure shortcuts...')),
-          ),
-          Icon(Icons.arrow_forward_ios,
-                  size: 16, color: disabledTextColor(context, true))
-              .marginOnly(right: 4),
-        ],
-      ).marginOnly(
-        left: _kCheckBoxLeftMargin,
-        top: 6,
-        bottom: 6,
       ),
     );
   }

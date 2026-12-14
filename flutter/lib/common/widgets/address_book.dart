@@ -8,7 +8,6 @@ import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/hbbs/hbbs.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
-import 'package:flutter_hbb/common/widgets/resizable_side_panel.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
@@ -27,7 +26,16 @@ final hideAbTagsPanel = false.obs;
 
 class AddressBook extends StatefulWidget {
   final EdgeInsets? menuPadding;
-  const AddressBook({Key? key, this.menuPadding}) : super(key: key);
+  /// 手机端「我的设备」按在线/离线分组显示
+  final bool groupByOnline;
+  /// 手机端「可控设备」里不展示本机
+  final bool hideSelf;
+  const AddressBook(
+      {Key? key,
+      this.menuPadding,
+      this.groupByOnline = false,
+      this.hideSelf = false})
+      : super(key: key);
 
   @override
   State<StatefulWidget> createState() {
@@ -55,9 +63,9 @@ class _AddressBookState extends State<AddressBook> {
                 const LinearProgressIndicator(),
               buildErrorBanner(context,
                   loading: gFFI.abModel.currentAbLoading,
-                  err: gFFI.abModel.abPullError,
+                  err: gFFI.abModel.currentAbPullError,
                   retry: null,
-                  close: gFFI.abModel.clearPullErrors),
+                  close: () => gFFI.abModel.currentAbPullError.value = ''),
               buildErrorBanner(context,
                   loading: gFFI.abModel.currentAbLoading,
                   err: gFFI.abModel.currentAbPushError,
@@ -74,16 +82,17 @@ class _AddressBookState extends State<AddressBook> {
       });
 
   Widget _buildAddressBookLandscape() {
-    return ResizablePanelRow(
+    return Row(
       children: [
         Offstage(
             offstage: hideAbTagsPanel.value,
             child: Container(
               decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                      color: Theme.of(context).colorScheme.background)),
+                  border:
+                      Border.all(color: Theme.of(context).colorScheme.surface)),
               child: Container(
+                width: 200,
                 height: double.infinity,
                 child: Column(
                   children: [
@@ -103,7 +112,7 @@ class _AddressBookState extends State<AddressBook> {
                   ],
                 ),
               ),
-            ).resizable(kOptionAbTagsPanelWidth, defaultWidth: 200)),
+            ).marginOnly(right: 12.0)),
         _buildPeersViews()
       ],
     );
@@ -118,8 +127,8 @@ class _AddressBookState extends State<AddressBook> {
             child: Container(
               decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                      color: Theme.of(context).colorScheme.background)),
+                  border:
+                      Border.all(color: Theme.of(context).colorScheme.surface)),
               child: Container(
                 padding:
                     const EdgeInsets.fromLTRB(padding, 0, padding, padding),
@@ -361,6 +370,8 @@ class _AddressBookState extends State<AddressBook> {
           alignment: Alignment.topLeft,
           child: AddressBookPeersView(
             menuPadding: widget.menuPadding,
+            groupByOnline: widget.groupByOnline,
+            hideSelf: widget.hideSelf,
           )),
     );
   }
@@ -486,7 +497,7 @@ class _AddressBookState extends State<AddressBook> {
           if (gFFI.abModel.idContainByCurrent(id)) {
             setState(() {
               isInProgress = false;
-              errorMsg = translate('Already exists');
+              errorMsg = translate('ID already exists');
             });
             return;
           }
@@ -786,7 +797,7 @@ class AddressBookTag extends StatelessWidget {
             decoration: BoxDecoration(
                 color: tags.contains(name)
                     ? gFFI.abModel.getCurrentAbTagColor(name)
-                    : Theme.of(context).colorScheme.background,
+                    : Theme.of(context).colorScheme.surface,
                 borderRadius: BorderRadius.circular(4)),
             margin: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 4.0),
             padding: const EdgeInsets.symmetric(vertical: 2.0, horizontal: 6.0),

@@ -29,6 +29,8 @@ pub struct CapturerGDI {
     bmp: HBITMAP,
     width: i32,
     height: i32,
+    // 超级屏场景下光标已隐藏，GDI 回退时不带 CAPTUREBLT，避免光标闪烁/重复
+    no_captureblt: bool,
 }
 
 impl CapturerGDI {
@@ -83,12 +85,18 @@ impl CapturerGDI {
                 bmp,
                 width,
                 height,
+                no_captureblt: false,
             })
         }
     }
 
     pub fn frame(&self, data: &mut Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
         unsafe {
+            let raster_op = if self.no_captureblt {
+                SRCCOPY
+            } else {
+                SRCCOPY | CAPTUREBLT
+            };
             let res = BitBlt(
                 self.dc,
                 0,
@@ -98,7 +106,7 @@ impl CapturerGDI {
                 self.screen_dc,
                 0,
                 0,
-                SRCCOPY | CAPTUREBLT, // CAPTUREBLT enable layered window but also make cursor blinking
+                raster_op, // CAPTUREBLT enable layered window but also make cursor blinking
             );
             if res == 0 {
                 return Err("Failed to copy screen to Windows buffer".into());
@@ -164,6 +172,11 @@ impl CapturerGDI {
             );
             Ok(())
         }
+    }
+
+    /// 关掉 CAPTUREBLT：分层（透明）窗口不再被抓，但能避免光标闪烁。
+    pub fn set_no_captureblt(&mut self) {
+        self.no_captureblt = true;
     }
 }
 

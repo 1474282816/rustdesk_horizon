@@ -7,6 +7,8 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
+import 'package:flutter_hbb/common/uu_theme.dart';
+import 'package:flutter_hbb/mobile/widgets/uu_mobile.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
@@ -27,8 +29,10 @@ import 'common.dart';
 import 'consts.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
-import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
+
+import 'package:flutter_hbb/plugin/handlers.dart'
+    if (dart.library.html) 'package:flutter_hbb/web/plugin/handlers.dart';
 
 /// Basic window and launch properties.
 int? kWindowId;
@@ -138,6 +142,8 @@ void runMainApp(bool startService) async {
   await bind.mainCheckConnectStatus();
   if (startService) {
     gFFI.serverModel.startService();
+    bind.pluginSyncUi(syncTo: kAppTypeMain);
+    bind.pluginListReload();
   }
   await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
   gFFI.userModel.refreshCurrentUser();
@@ -350,6 +356,11 @@ hideCmWindow({bool isStartup = false}) async {
   }
 }
 
+ThemeData _themedApp(ThemeData base, {required bool dark}) =>
+    isDesktop || isWeb
+        ? UuTheme.applyTo(base, dark: dark)
+        : UuMobileTheme.applyTo(base, dark: dark);
+
 void _runApp(
   String title,
   Widget home,
@@ -361,8 +372,10 @@ void _runApp(
       navigatorKey: globalKey,
       debugShowCheckedModeBanner: false,
       title: title,
-      theme: MyTheme.lightTheme,
-      darkTheme: MyTheme.darkTheme,
+      scrollBehavior:
+          isDesktop || isWeb ? null : const UuScrollBehavior(),
+      theme: _themedApp(MyTheme.lightTheme, dark: false),
+      darkTheme: _themedApp(MyTheme.darkTheme, dark: true),
       themeMode: themeMode,
       home: home,
       localizationsDelegates: const [
@@ -498,8 +511,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           title: isWeb
               ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
               : bind.mainGetAppNameSync(),
-          theme: MyTheme.lightTheme,
-          darkTheme: MyTheme.darkTheme,
+          scrollBehavior:
+              isDesktop || isWeb ? null : const UuScrollBehavior(),
+          theme: _themedApp(MyTheme.lightTheme, dark: false),
+          darkTheme: _themedApp(MyTheme.darkTheme, dark: true),
           themeMode: MyTheme.currentThemeMode(),
           home: isDesktop
               ? const DesktopTabPage()
@@ -554,6 +569,8 @@ Widget _keepScaleBuilder(BuildContext context, Widget? child) {
 }
 
 _registerEventHandler() {
+  // 更新检测结果通过事件回传，注册必须早于 checkUpdate() 的调用
+  registerUpdateEventHandler();
   if (isDesktop && desktopType != DesktopType.main) {
     platformFFI.registerEventHandler('theme', 'theme', (evt) async {
       String? dark = evt['dark'];
@@ -565,22 +582,17 @@ _registerEventHandler() {
       reloadAllWindows();
     });
   }
-  if (isAndroid) {
-    platformFFI.registerEventHandler(
-        'android_needs_deploy', 'android_needs_deploy', (_) async {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        showDeployPromptDialog();
-      });
+  // Register native handlers.
+  if (isDesktop) {
+    platformFFI.registerEventHandler('native_ui', 'native_ui', (evt) async {
+      NativeUiHandler.instance.onEvent(evt);
     });
   }
 }
 
 Widget keyListenerBuilder(BuildContext context, Widget? child) {
   return RawKeyboardListener(
-    // Keep this keyboard-only wrapper from taking focus away from web inputs.
-    includeSemantics: !isWeb,
-    // `skipTraversal: isWeb` is to fix "Bad state: RenderBox was not laid out: minified:aeL#c19e4"
-    focusNode: FocusNode(skipTraversal: isWeb),
+    focusNode: FocusNode(),
     child: child ?? Container(),
     onKey: (RawKeyEvent event) {
       if (event.logicalKey == LogicalKeyboardKey.shiftLeft) {

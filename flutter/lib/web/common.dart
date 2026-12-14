@@ -12,6 +12,8 @@ final isWebDesktop_ = !js.context.callMethod('isMobile');
 
 final isDesktop_ = false;
 
+String get screenInfo_ => js.context.callMethod('getByName', ['screen_info']);
+
 final _localOs = js.context.callMethod('getByName', ['local_os', '']);
 final isWebOnWindows_ = _localOs == kPeerPlatformWindows;
 final isWebOnLinux_ = _localOs == kPeerPlatformLinux;

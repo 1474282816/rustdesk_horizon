@@ -25,6 +25,7 @@ use winapi::{
 use crate::RotationMode::*;
 
 use crate::{AdapterDevice, Frame, PixelBuffer};
+use hbb_common::log;
 use std::ffi::c_void;
 
 pub struct ComPtr<T>(*mut T);
@@ -73,6 +74,13 @@ pub struct Capturer {
 
 impl Capturer {
     pub fn new(display: Display) -> io::Result<Capturer> {
+        if display.is_hdr() {
+            log::info!(
+                "DXGI: HDR output detected ({}x{}), capturing SDR-converted frames",
+                display.width(),
+                display.height()
+            );
+        }
         let mut device = ptr::null_mut();
         let mut context = ptr::null_mut();
         let mut duplication = ptr::null_mut();
@@ -425,6 +433,13 @@ impl Capturer {
     pub fn set_gdi(&mut self) -> bool {
         self.gdi_capturer = self.display.create_gdi();
         self.is_gdi()
+    }
+
+    /// 关掉 GDI 回退路径的 CAPTUREBLT：超级屏光标已隐藏时，避免光标被再次画进画面
+    pub fn cancel_captureblt(&mut self) {
+        if let Some(gdi_capturer) = &mut self.gdi_capturer {
+            gdi_capturer.set_no_captureblt();
+        }
     }
 
     pub fn cancel_gdi(&mut self) {
@@ -830,6 +845,8 @@ impl Displays {
                 adapter: ComPtr(std::ptr::null_mut()),
                 desc: unsafe { std::mem::zeroed() },
                 gdi: true,
+                // GDI 回退路径拿不到 DXGI 颜色空间，按 SDR 处理
+                hdr: false,
             };
             disp.desc.DeviceName = d.DeviceName;
             #[allow(invalid_value)]
@@ -913,6 +930,26 @@ impl Displays {
             return None;
         }
 
+        // 判断这个输出是不是 HDR。IDXGIOutput6 只有 Win10 1703+ 才有，
+        // 拿不到就当 SDR，不影响老系统。
+        let mut hdr = false;
+        unsafe {
+            let mut out6: *mut IDXGIOutput6 = ptr::null_mut();
+            let hr = (*inner).QueryInterface(
+                &IID_IDXGIOutput6,
+                &mut out6 as *mut *mut _ as *mut *mut _,
+            );
+            if hr == 0 && !out6.is_null() {
+                let mut d1: DXGI_OUTPUT_DESC1 = mem::zeroed();
+                if (*out6).GetDesc1(&mut d1) == 0 {
+                    hdr = d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                        || d1.ColorSpace == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020
+                        || d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+                }
+                (*out6).Release();
+            }
+        }
+
         unsafe {
             (*self.adapter.0).AddRef();
         }
@@ -922,6 +959,7 @@ impl Displays {
             adapter: ComPtr(self.adapter.0),
             desc,
             gdi: false,
+            hdr,
         }))
     }
 }
@@ -953,11 +991,29 @@ impl Iterator for Displays {
     }
 }
 
+/// 是否有任意输出处于 HDR 模式。
+///
+/// 只做识别：Desktop Duplication 仍然按 BGRA8 抓 SDR 帧。
+/// 上层用它给控制端提示「源是 HDR、当前按 SDR 采集」。
+pub fn any_hdr_display() -> bool {
+    match Displays::new() {
+        Ok(displays) => displays.into_iter().any(|d| d.is_hdr()),
+        Err(_) => false,
+    }
+}
+
 pub struct Display {
     inner: ComPtr<IDXGIOutput1>,
     adapter: ComPtr<IDXGIAdapter1>,
     desc: DXGI_OUTPUT_DESC,
     gdi: bool,
+    /// 输出是否处于 HDR 模式（PQ / HLG / scRGB）。
+    ///
+    /// Desktop Duplication 目前只请求 BGRA8，Windows 会先做一遍
+    /// HDR→SDR 映射再交给我们，所以 HDR 屏幕上抓到的画面会偏灰。
+    /// 这里先把状态识别出来：日志里能看见，PeerInfo 也会带给控制端，
+    /// 后续做 FP16 采集 + tone mapping 时直接按这个标志切路径。
+    hdr: bool,
 }
 
 // optimized for updated region
@@ -1002,6 +1058,11 @@ impl Display {
 
     pub fn is_online(&self) -> bool {
         self.desc.AttachedToDesktop != 0
+    }
+
+    /// 该输出当前是否处于 HDR 模式。
+    pub fn is_hdr(&self) -> bool {
+        self.hdr
     }
 
     pub fn origin(&self) -> (LONG, LONG) {

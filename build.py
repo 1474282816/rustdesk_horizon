@@ -866,6 +866,37 @@ def build_flutter_arch_manjaro(version, features):
     system2('HBB=`pwd`/.. FLUTTER=1 makepkg -f')
 
 
+def copy_windows_idd_payload():
+    """把虚拟显示器驱动拷进 Flutter 产物目录。
+
+    为什么必须做：CI 走的也是这个路径。少了这一步，打出来的安装包里
+    只有 librustdesk.dll，没有 RustDeskIddDriver/，
+    超级屏菜单永远出不来（showSuperScreenMenu 要求 isInstalled && isRustDeskIdd）。
+    源文件放在 res/windows/，是仓库里唯一一份可信源。
+    """
+    src = 'res/windows'
+    if not os.path.isdir(src):
+        print(f'[warn] {src} not found, skip IDD payload')
+        return
+    os.makedirs(flutter_build_dir_2, exist_ok=True)
+    # 证书放根目录（install_virtual_display_driver 会从这里读）
+    for name in ('RustDeskIddDriver.cer',):
+        s = os.path.join(src, name)
+        if os.path.isfile(s):
+            shutil.copy2(s, flutter_build_dir_2)
+            print(f'copied {name}')
+        else:
+            print(f'[warn] missing {s}')
+    # 驱动目录整体拷过去
+    d = os.path.join(src, 'RustDeskIddDriver')
+    if os.path.isdir(d):
+        dst = os.path.join(flutter_build_dir_2, 'RustDeskIddDriver')
+        if os.path.isdir(dst):
+            shutil.rmtree(dst)
+        shutil.copytree(d, dst)
+        print('copied RustDeskIddDriver/')
+
+
 def build_flutter_windows(version, features, skip_portable_pack):
     if not skip_cargo:
         system2(f'cargo build --locked --features {features} --lib --release')
@@ -877,6 +908,7 @@ def build_flutter_windows(version, features, skip_portable_pack):
     os.chdir('..')
     shutil.copy2('target/release/deps/dylib_virtual_display.dll',
                  flutter_build_dir_2)
+    copy_windows_idd_payload()
     if skip_portable_pack:
         return
     os.chdir('libs/portable')

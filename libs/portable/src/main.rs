@@ -283,6 +283,24 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
+    // 默认走完整安装：解压后直接调 rustdesk.exe --install，
+    // 由 Rust 侧完成复制、注册表、快捷方式、防火墙、服务、IDD 驱动、证书。
+    // 不再依赖包内 install.bat —— 那种脚本会被 robocopy 带进 Program Files，
+    // 正常软件不会在安装目录里留一个 .bat。
+    // 需要纯便携跑法时加 --portable。
+    let portable_mode = args.contains(&"--portable".to_owned());
+    // 自动更新时，Rust 侧会拿下载好的新包以 `--update` 拉起（见
+    // src/updater.rs 的 update_new_version / flutter_ffi.rs 的 update-me）。
+    // 这个包本身是自解压安装器，收到 --update 就该走整套安装流程，
+    // 而不是把 --update 透传给解压出来的 rustdesk.exe。
+    let is_update = args.contains(&"--update".to_owned());
+    // 只有 Windows 有服务 + IDD 驱动这一套，其他平台保持原行为
+    let full_install = cfg!(windows)
+        && !portable_mode
+        && (args.is_empty()
+            || is_update
+            || args.contains(&"--full-install".to_owned())
+            || args.contains(&"--silent-install".to_owned()));
     let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
     #[cfg(windows)]
     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
@@ -301,10 +319,19 @@ fn main() -> Result<(), String> {
     if let Some(exe) = setup(
         reader,
         None,
-        click_setup || args.contains(&"--silent-install".to_owned()),
+        // 完整安装要清掉旧的解压目录，否则残留的旧 dll 会被 robocopy 带进 Program Files
+        full_install || click_setup,
         &args,
         &mut ui,
     ) {
+        if full_install {
+            // 解压完成后走 --silent-install：install_me 内部会自我提权，
+            // 复制到 Program Files、写注册表、建服务、装驱动，全程无人值守。
+            // 自动更新（--update）也走这条路，所以不需要额外的静默开关。
+            args = vec!["--silent-install".to_owned()];
+            execute(exe, args, false);
+            return;
+        }
         if click_setup {
             args = vec!["--install".to_owned()];
         } else if quick_support {

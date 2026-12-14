@@ -1859,6 +1859,9 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         debug,
         "install",
     )?;
+    // 文件、注册表、服务都就位了，再把虚拟显示器驱动装上。
+    // 原来这步靠包里的 install.bat，现在并进来，安装目录里不再出现 bat。
+    install_virtual_display_driver(std::path::Path::new(&path));
     run_after_run_cmds(silent);
     Ok(())
 }
@@ -3203,6 +3206,928 @@ pub(super) fn change_resolution_directly(
     }
 }
 
+/// 把目标分辨率应用成桌面分辨率，并回读校验，最多重试 `retries` 轮。
+///
+/// 只写驱动模式表（IOCTL_CHANGER_IDD_UPDATE_MONITOR_MODE）不会切桌面分辨率；
+/// 而 SetDisplayConfig(SDC_TOPOLOGY_EXTEND) 选哪个模式由系统决定 ——
+/// 当请求尺寸的宽或高正好等于 EDID DTD（3840x2160）时，系统会落到首选模式，
+/// 于是"请求 3120x2160、实际 3840x2160"。必须显式 ChangeDisplaySettingsEx 纠正。
+///
+/// 实测（Win11 26300）：ChangeDisplaySettingsExW 对任意 ≤4K 尺寸都返回 0 并真正生效，
+/// 但系统偶发延迟 1~2 秒才把 current settings 更新过来，所以每次应用后等一会儿再回读。
+pub fn apply_resolution_verified(
+    name: &str,
+    width: usize,
+    height: usize,
+    retries: u32,
+) -> ResultType<()> {
+    let mut last: Option<String> = None;
+    for attempt in 0..retries.max(1) {
+        if let Err(e) = super::change_resolution(name, width, height) {
+            last = Some(format!("apply failed: {e}"));
+            log::warn!(
+                "apply resolution {}x{} to '{}' failed (attempt {}): {}",
+                width,
+                height,
+                name,
+                attempt + 1,
+                e
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        match current_resolution(name) {
+            Ok(r) if r.width as usize == width && r.height as usize == height => {
+                if attempt > 0 {
+                    log::info!(
+                        "resolution {}x{} applied to '{}' on attempt {}",
+                        width,
+                        height,
+                        name,
+                        attempt + 1
+                    );
+                }
+                return Ok(());
+            }
+            Ok(r) => {
+                last = Some(format!("got {}x{}", r.width, r.height));
+                log::warn!(
+                    "resolution mismatch on '{}' after attempt {}: want {}x{}, got {}x{}",
+                    name,
+                    attempt + 1,
+                    width,
+                    height,
+                    r.width,
+                    r.height
+                );
+            }
+            Err(e) => {
+                last = Some(format!("read back failed: {e}"));
+                log::warn!(
+                    "read back resolution of '{}' failed (attempt {}): {}",
+                    name,
+                    attempt + 1,
+                    e
+                );
+            }
+        }
+    }
+    bail!(
+        "could not apply {}x{} to '{}' after {} attempts: {}",
+        width,
+        height,
+        name,
+        retries.max(1),
+        last.unwrap_or_default()
+    )
+}
+
+/// 把指定显示器设为主屏。
+/// 超级屏建好后需要让新开的程序落到这块虚拟屏上，否则用户看到的还是物理屏。
+pub fn set_primary_display(name: &str) -> ResultType<()> {
+    let device_name = str_to_device_name(name);
+    unsafe {
+        let mut dm: DEVMODEW = std::mem::zeroed();
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        if EnumDisplaySettingsW(device_name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) == 0 {
+            bail!(
+                "EnumDisplaySettingsW failed for {}, error {}",
+                name,
+                io::Error::last_os_error()
+            );
+        }
+        // CDS_SET_PRIMARY 要求目标设备的 dmPosition 为 (0,0)
+        let pos = dm.u1.s2_mut();
+        pos.dmPosition.x = 0;
+        pos.dmPosition.y = 0;
+        dm.dmFields |= DM_POSITION;
+        let res = ChangeDisplaySettingsExW(
+            device_name.as_ptr(),
+            &mut dm,
+            NULL as _,
+            CDS_SET_PRIMARY | CDS_UPDATEREGISTRY,
+            NULL,
+        );
+        if res != DISP_CHANGE_SUCCESSFUL {
+            bail!(
+                "set primary display failed, res={}, error {}",
+                res,
+                io::Error::last_os_error()
+            );
+        }
+        Ok(())
+    }
+}
+
+// ======================= 超级屏：显示拓扑与 DPI =======================
+
+/// 连接前的显示拓扑快照，退出超级屏时用于回滚。
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct DisplayTopologySnapshot {
+    paths: Vec<DISPLAYCONFIG_PATH_INFO>,
+    modes: Vec<DISPLAYCONFIG_MODE_INFO>,
+}
+
+// winapi 0.3.9 没有声明这几个 user32 导出，这里自己声明。
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn GetDisplayConfigBufferSizes(flags: u32, num_paths: *mut u32, num_modes: *mut u32) -> i32;
+    fn QueryDisplayConfig(
+        flags: u32,
+        num_paths: *mut u32,
+        paths: *mut DISPLAYCONFIG_PATH_INFO,
+        num_modes: *mut u32,
+        modes: *mut DISPLAYCONFIG_MODE_INFO,
+        current_topology_id: *mut u32,
+    ) -> i32;
+    fn SetDisplayConfig(
+        num_paths: u32,
+        paths: *const DISPLAYCONFIG_PATH_INFO,
+        num_modes: u32,
+        modes: *const DISPLAYCONFIG_MODE_INFO,
+        flags: u32,
+    ) -> i32;
+    fn DisplayConfigGetDeviceInfo(packet: *mut DISPLAYCONFIG_DEVICE_INFO_HEADER) -> i32;
+    fn DisplayConfigSetDeviceInfo(packet: *const DISPLAYCONFIG_DEVICE_INFO_HEADER) -> i32;
+}
+
+// 未公开的 DPI 档位查询/设置结构，类型值为 GET=-3 / SET=-4。
+#[cfg(windows)]
+#[repr(C)]
+struct DisplayConfigGetDpiScale {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    min_scale_rel: i32,
+    cur_scale_rel: i32,
+    max_scale_rel: i32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct DisplayConfigSetDpiScale {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    scale_rel: i32,
+}
+
+#[cfg(windows)]
+fn query_display_config() -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
+    unsafe {
+        for _ in 0..3 {
+            let mut num_paths: u32 = 0;
+            let mut num_modes: u32 = 0;
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut num_paths, &mut num_modes) != 0
+            {
+                return None;
+            }
+            let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> =
+                vec![std::mem::zeroed(); num_paths as usize];
+            let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> =
+                vec![std::mem::zeroed(); num_modes as usize];
+            let ret = QueryDisplayConfig(
+                QDC_ONLY_ACTIVE_PATHS,
+                &mut num_paths,
+                paths.as_mut_ptr(),
+                &mut num_modes,
+                modes.as_mut_ptr(),
+                std::ptr::null_mut(),
+            );
+            if ret == 0 {
+                paths.truncate(num_paths as usize);
+                modes.truncate(num_modes as usize);
+                return Some((paths, modes));
+            }
+            // ERROR_INSUFFICIENT_BUFFER：缓冲区在两次调用之间变大了，重试
+            if ret != 122 {
+                return None;
+            }
+        }
+        None
+    }
+}
+
+/// 保存当前（仅活动路径）的显示拓扑。
+#[cfg(windows)]
+pub fn snapshot_display_topology() -> Option<DisplayTopologySnapshot> {
+    query_display_config().map(|(paths, modes)| DisplayTopologySnapshot { paths, modes })
+}
+
+/// 把当前所有"可用但未接入桌面"的显示器并入桌面（扩展模式）。
+///
+/// IddCx 驱动 `MonitorPlugIn` 之后，系统只是**枚举**出这块虚拟屏（WMI 里能看到 EDID 名字、
+/// 也能枚举出模式），但它的 CCD path 是 inactive 的：既没有 source mode 也没有 position。
+/// 这种屏不会被 `EnumDisplayDevices` 的 ACTIVE 过滤放行，`EnumDisplaySettingsEx(ENUM_CURRENT_SETTINGS)`
+/// 也返回失败，所以既拿不到设备名，也没法采集。
+/// 这一步就是 UU 远程 `manual_virtual_display.cpp` 里做的桌面重排。
+#[cfg(windows)]
+pub fn extend_desktop_to_all_displays() -> ResultType<()> {
+    unsafe {
+        // 注意：`SDC_TOPOLOGY_EXTEND | SDC_APPLY` 返回 0 表示成功；
+        // 但一旦再叠加 SDC_SAVE_TO_DATABASE / SDC_VALIDATE，返回值会变成 87
+        // （参数无效），实测此时拓扑**其实已经生效**，只是返回值不可信。
+        // 所以这里只用 APPLY，不叠加其它标志。
+        let mut last = 0;
+        for attempt in 0..4u32 {
+            let ret = SetDisplayConfig(
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                SDC_TOPOLOGY_EXTEND | SDC_APPLY,
+            );
+            if ret == 0 {
+                return Ok(());
+            }
+            last = ret;
+            std::thread::sleep(std::time::Duration::from_millis(200 + 200 * attempt as u64));
+        }
+        bail!("SetDisplayConfig(extend desktop) failed, code {}", last);
+    }
+}
+
+/// 超级屏：把除虚拟屏之外的所有物理屏"关掉"（设为 0x0 并移出桌面）。
+///
+/// 这是 UU 远程的做法，也是最省的：系统里只剩一块屏，客户端显示菜单就只有 1 个，
+/// 采集也不需要再关心 `x/y` 偏移。实现照抄 privacy mode 的 `disable_physical_displays`：
+/// `dmPelsWidth/Height = 0` + 位置挪到 (10000,10000) + `CDS_NORESET`，最后统一 commit。
+///
+/// 返回被关掉的显示器列表，退出超级屏时用 `restore_hidden_displays` 恢复。
+#[cfg(windows)]
+pub fn hide_physical_displays(keep_name: &str) -> Vec<HiddenDisplay> {
+    let mut hidden = Vec::new();
+    unsafe {
+        let mut i = 0u32;
+        loop {
+            let mut dd: DISPLAY_DEVICEW = std::mem::zeroed();
+            dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+            if EnumDisplayDevicesW(std::ptr::null(), i, &mut dd, 0) == 0 {
+                break;
+            }
+            i += 1;
+            if dd.StateFlags & DISPLAY_DEVICE_ACTIVE == 0
+                || dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER > 0
+            {
+                continue;
+            }
+            let mut dm: DEVMODEW = std::mem::zeroed();
+            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsExW(dd.DeviceName.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm, 0) == 0 {
+                continue;
+            }
+            let name_len = dd.DeviceName.iter().position(|&c| c == 0).unwrap_or(32);
+            let name = String::from_utf16_lossy(&dd.DeviceName[..name_len]);
+            if name == keep_name {
+                continue;
+            }
+            // 记下**当前** DEVMODE（不能读 ENUM_REGISTRY_SETTINGS：
+            // 上一次隐藏已经把 0x0 写进注册表，再读回来就是 0x0，恢复会失败）
+            // 如果这块屏已经是 0x0（上一次崩溃残留），拿它当"原始状态"恢复回去
+            // 只会继续隐藏它。改成记它支持的最大模式，退出时能真正点亮。
+            let orig = if dm.dmPelsWidth == 0 || dm.dmPelsHeight == 0 {
+                match best_mode(dd.DeviceName.as_ptr()) {
+                    Some(best) => best,
+                    None => dm,
+                }
+            } else {
+                dm
+            };
+            let mut hide_dm = dm;
+            let pos = hide_dm.u1.s2_mut();
+            pos.dmPosition.x = 10000;
+            pos.dmPosition.y = 10000;
+            hide_dm.dmPelsWidth = 0;
+            hide_dm.dmPelsHeight = 0;
+            hide_dm.dmFields |= DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+            let rc = ChangeDisplaySettingsExW(
+                dd.DeviceName.as_ptr(),
+                &mut hide_dm,
+                NULL as _,
+                CDS_UPDATEREGISTRY | CDS_NORESET,
+                NULL,
+            );
+            if rc == DISP_CHANGE_SUCCESSFUL {
+                log::info!("super screen: hid physical display {}", name);
+                hidden.push(HiddenDisplay {
+                    name,
+                    dev_name: dd.DeviceName,
+                    original: orig,
+                });
+            } else {
+                log::warn!("super screen: hide {} failed, code {}", name, rc);
+            }
+        }
+        if !hidden.is_empty() {
+            // 统一提交
+            ChangeDisplaySettingsExW(
+                std::ptr::null(),
+                NULL as _,
+                NULL as _,
+                0,
+                NULL,
+            );
+            // 落盘，服务被强杀时下次启动能自动恢复
+            persist_hidden(&hidden);
+        }
+    }
+    hidden
+}
+
+/// 被超级屏隐藏的物理屏，保留恢复所需信息。
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct HiddenDisplay {
+    pub name: String,
+    dev_name: [u16; 32],
+    original: DEVMODEW,
+}
+
+/// 枚举某个显示器支持的所有模式，返回面积最大的那个。
+#[cfg(windows)]
+fn best_mode(dev_name: *const u16) -> Option<DEVMODEW> {
+    let mut best: DEVMODEW = unsafe { std::mem::zeroed() };
+    let mut best_area = 0u32;
+    let mut m = 0u32;
+    loop {
+        let mut d: DEVMODEW = unsafe { std::mem::zeroed() };
+        d.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if unsafe { EnumDisplaySettingsW(dev_name, m, &mut d) } == 0 {
+            break;
+        }
+        let area = d.dmPelsWidth * d.dmPelsHeight;
+        if area > best_area {
+            best_area = area;
+            best = d;
+        }
+        m += 1;
+        if m > 500 {
+            break;
+        }
+    }
+    if best_area == 0 {
+        None
+    } else {
+        Some(best)
+    }
+}
+
+/// 隐藏物理屏时把恢复信息落盘，服务被强杀后下次启动能自动恢复。
+#[cfg(windows)]
+fn hidden_persist_path() -> std::path::PathBuf {
+    let base = std::env::var("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("C:\\ProgramData"));
+    base.join("RustDesk").join("super_screen_hidden.txt")
+}
+
+/// 判断 PID 是否还活着（用于识别"记录属于正在运行的会话"）。
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        ok && code == STILL_ACTIVE
+    }
+}
+
+/// 解析落盘记录（不含 pid 行）。
+#[cfg(windows)]
+fn parse_hidden_records(text: &str) -> Vec<HiddenDisplay> {
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.starts_with("pid=")) {
+        let mut it = line.split('\t');
+        let (Some(name), Some(dev_hex), Some(dm_hex)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        // dev_name 是 [u16;32]，每个元素 4 个 hex 字符，共 128 字符。
+        // 只校验 64 的话，截断文件会在下面按 i*4 切片时 panic。
+        if dev_hex.len() < 32 * 4 || dm_hex.len() < std::mem::size_of::<DEVMODEW>() * 2 {
+            continue;
+        }
+        let mut dev_name = [0u16; 32];
+        for (i, item) in dev_name.iter_mut().enumerate() {
+            let s = &dev_hex[i * 4..i * 4 + 4];
+            *item = u16::from_str_radix(s, 16).unwrap_or(0);
+        }
+        let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
+        let dm_bytes: &mut [u8] = unsafe {
+            std::slice::from_raw_parts_mut(
+                &mut dm as *mut DEVMODEW as *mut u8,
+                std::mem::size_of::<DEVMODEW>(),
+            )
+        };
+        let mut ok = true;
+        for (i, b) in dm_bytes.iter_mut().enumerate() {
+            match u8::from_str_radix(&dm_hex[i * 2..i * 2 + 2], 16) {
+                Ok(v) => *b = v,
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        // 结构体是从磁盘原样恢复的，dmDriverExtra 必须清零：
+        // 不为 0 时系统会按它声明的长度继续往后读私有数据区，越界。
+        dm.dmDriverExtra = 0;
+        out.push(HiddenDisplay {
+            name: name.to_owned(),
+            dev_name,
+            original: dm,
+        });
+    }
+    out
+}
+
+#[cfg(windows)]
+fn persist_hidden(hidden: &[HiddenDisplay]) {
+    if hidden.is_empty() {
+        return;
+    }
+    // 第一行记拥有者 PID：多个进程可能同时构造 Server，
+    // 启动恢复时必须先确认"写记录的那个进程已经死了"，
+    // 否则会把正在使用的超级屏会话误恢复掉。
+    let mut text = format!("pid={}\n", std::process::id());
+    for h in hidden {
+        // name + DEVMODEW 原始字节（base64 太重，用 hex 够用）
+        let dm_bytes: &[u8] = unsafe {
+            std::slice::from_raw_parts(
+                &h.original as *const DEVMODEW as *const u8,
+                std::mem::size_of::<DEVMODEW>(),
+            )
+        };
+        let hex: String = dm_bytes.iter().map(|b| format!("{:02x}", b)).collect();
+        let dev_hex: String = h.dev_name.iter().map(|c| format!("{:04x}", c)).collect();
+        text.push_str(&format!("{}\t{}\t{}\n", h.name, dev_hex, hex));
+    }
+    let path = hidden_persist_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    if let Err(e) = std::fs::write(&path, text) {
+        log::warn!("super screen: persist hidden displays failed: {}", e);
+    }
+}
+
+#[cfg(windows)]
+fn clear_persist() {
+    let path = hidden_persist_path();
+    if path.exists() {
+        std::fs::remove_file(&path).ok();
+    }
+}
+
+// =========================================================================
+// 系统光标隐藏（超级屏专用）
+//
+// 为什么需要：RustDeskIddDriver 没有实现 EVT_IDD_CX_MONITOR_SETUP_HARDWARE_CURSOR，
+// Windows 只能用软件光标把指针画进虚拟屏画面。DXGI Desktop Duplication 抓的是
+// 合成后的最终画面，光标会被一起抓进去 —— 客户端再画一个就是两个鼠标。
+//
+// GDI 虽然不抓光标，但 3120x2080 单帧 BitBlt 要 44ms（上限 18.6fps），撑不住 30 帧。
+// DXGI 单帧 6.25ms（160fps）。
+//
+// 所以正确做法是：走 DXGI，同时把系统光标换成透明 → 画面里没有光标 →
+// 客户端显示本地光标（零延迟）。这和 UU 远程的做法一致。
+// =========================================================================
+
+#[cfg(windows)]
+fn cursor_hidden_marker_path() -> std::path::PathBuf {
+    let base = std::env::var("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("C:\\ProgramData"));
+    base.join("RustDesk").join("super_screen_cursor_hidden.txt")
+}
+
+// OCR_* 常量 winapi 没导出，按 Windows 头文件定义写死
+#[cfg(windows)]
+const OCR_IDS: [u32; 14] = [
+    32512, // OCR_NORMAL
+    32513, // OCR_IBEAM
+    32514, // OCR_WAIT
+    32515, // OCR_CROSS
+    32516, // OCR_UP
+    32642, // OCR_SIZENWSE
+    32643, // OCR_SIZENESW
+    32644, // OCR_SIZEWE
+    32645, // OCR_SIZENS
+    32646, // OCR_SIZEALL
+    32648, // OCR_NO
+    32649, // OCR_HAND
+    32650, // OCR_APPSTARTING
+    32651, // OCR_HELP
+];
+
+/// 把系统光标换成 1x1 全透明，使 DXGI 采集到的画面里不含光标。
+///
+/// 失败时返回 false 并由调用方降级（继续用 GDI）。成功时落盘一个标记文件，
+/// 进程被强杀后下次启动能恢复光标。
+#[cfg(windows)]
+pub fn hide_system_cursor() -> bool {
+    unsafe {
+        use winapi::um::wingdi::{CreateBitmap, DeleteObject};
+        use winapi::um::winuser::{CreateIconIndirect, DestroyCursor, SetSystemCursor, ICONINFO};
+
+        // 32bpp 颜色位图 1x1 全 0（黑色，反正会被 mask 抹掉）
+        let color = CreateBitmap(1, 1, 1, 32, std::ptr::null());
+        // AND mask 全 1 = 完全透明
+        let mask_bits = [0xFFu8; 4];
+        let mask = CreateBitmap(1, 1, 1, 1, mask_bits.as_ptr() as _);
+        if color.is_null() || mask.is_null() {
+            if !color.is_null() {
+                DeleteObject(color as _);
+            }
+            if !mask.is_null() {
+                DeleteObject(mask as _);
+            }
+            log::warn!("super screen: create transparent cursor failed");
+            return false;
+        }
+        let mut ii: ICONINFO = std::mem::zeroed();
+        ii.fIcon = 0; // 0 = cursor
+        ii.hbmMask = mask;
+        ii.hbmColor = color;
+        let hcur = CreateIconIndirect(&mut ii);
+        DeleteObject(color as _);
+        DeleteObject(mask as _);
+        if hcur.is_null() {
+            log::warn!("super screen: CreateIconIndirect failed");
+            return false;
+        }
+        let mut ok = true;
+        for id in OCR_IDS {
+            // SetSystemCursor 会接管句柄，每个 id 需要独立副本
+            let copy = winapi::um::winuser::CopyIcon(hcur);
+            if copy.is_null() || SetSystemCursor(copy, id) == 0 {
+                ok = false;
+            }
+        }
+        DestroyCursor(hcur);
+        if ok {
+            // 落盘标记：进程被强杀时下次启动恢复
+            let path = cursor_hidden_marker_path();
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).ok();
+            }
+            if let Err(e) = std::fs::write(&path, format!("pid={}", std::process::id())) {
+                log::warn!("super screen: persist cursor-hidden marker failed: {}", e);
+            }
+            log::info!("super screen: system cursor hidden");
+        } else {
+            log::warn!("super screen: hide system cursor partially failed");
+        }
+        ok
+    }
+}
+
+/// 从注册表重载光标方案，把系统光标恢复成用户原来的样子。
+#[cfg(windows)]
+pub fn restore_system_cursor() {
+    unsafe {
+        use winapi::um::winuser::{SystemParametersInfoW, SPI_SETCURSORS};
+        SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0);
+    }
+    let path = cursor_hidden_marker_path();
+    if path.exists() {
+        std::fs::remove_file(&path).ok();
+    }
+    log::info!("super screen: system cursor restored");
+}
+
+/// 服务启动时调用：上次光标隐藏后进程被强杀，这里恢复。
+#[cfg(windows)]
+pub fn recover_system_cursor_on_startup() {
+    let path = cursor_hidden_marker_path();
+    if !path.exists() {
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    if let Some(owner) = text.lines().next().and_then(|l| l.strip_prefix("pid=")) {
+        if let Ok(pid) = owner.trim().parse::<u32>() {
+            if pid != std::process::id() && is_pid_alive(pid) {
+                // 属于正在运行的会话，不动
+                return;
+            }
+        }
+    }
+    log::warn!("super screen: found stale cursor-hidden marker, restoring system cursor");
+    unsafe {
+        use winapi::um::winuser::{SystemParametersInfoW, SPI_SETCURSORS};
+        SystemParametersInfoW(SPI_SETCURSORS, 0, std::ptr::null_mut(), 0);
+    }
+    path.exists().then(|| std::fs::remove_file(&path).ok());
+}
+
+/// 当前系统光标是否处于"超级屏隐藏"状态（采集层据此选 DXGI / GDI）。
+#[cfg(windows)]
+pub fn is_system_cursor_hidden() -> bool {
+    let path = cursor_hidden_marker_path();
+    if !path.exists() {
+        return false;
+    }
+    // 记录属于已死进程说明是崩溃残留，不能当作"已隐藏"
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    if let Some(owner) = text.lines().next().and_then(|l| l.strip_prefix("pid=")) {
+        if let Ok(pid) = owner.trim().parse::<u32>() {
+            if pid != std::process::id() && !is_pid_alive(pid) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// 当前是否有物理屏正被超级屏隐藏（0x0 + 移出桌面）。
+///
+/// 采集层用它决定能不能放心走 DXGI：强制 GDI 的唯一理由是
+/// "DXGI Desktop Duplication 会干扰物理屏的 DWM 光标渲染"，
+/// 物理屏已经隐藏时这个顾虑不存在，用 GDI 只是白白丢掉 GPU 采集性能。
+#[cfg(windows)]
+pub fn has_hidden_physical_displays() -> bool {
+    let path = hidden_persist_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    // 记录属于已经死掉的进程说明是崩溃残留，不代表当前有屏被隐藏
+    if let Some(owner) = text.lines().next().and_then(|l| l.strip_prefix("pid=")) {
+        if let Ok(pid) = owner.trim().parse::<u32>() {
+            if pid != std::process::id() && !is_pid_alive(pid) {
+                return false;
+            }
+        }
+    }
+    text.lines().any(|l| !l.trim().is_empty() && !l.starts_with("pid="))
+}
+
+/// 服务启动时调用：如果上次是被强杀/崩溃退出，这里把物理屏放回来。
+///
+/// 如果没有落盘文件但仍然存在 0x0 的显示器（老版本遗留），按该屏支持的最大模式恢复。
+#[cfg(windows)]
+pub fn recover_hidden_displays_on_startup() {
+    let path = hidden_persist_path();
+    if path.exists() {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            // 读不出来（非 UTF-8 / 被占用）就别删记录，下次再试
+            log::warn!("super screen: hidden-display record unreadable, keep it for next start");
+            return;
+        };
+        // 检查拥有者进程是否还活着：活着说明这是正在使用的会话，不能动
+        if let Some(owner) = text.lines().next().and_then(|l| l.strip_prefix("pid=")) {
+            if let Ok(pid) = owner.trim().parse::<u32>() {
+                if pid != std::process::id() && is_pid_alive(pid) {
+                    log::info!(
+                        "super screen: hidden-display record owned by live pid {}, skip recovery",
+                        pid
+                    );
+                    return;
+                }
+            }
+        }
+        log::warn!("super screen: found hidden-display record from a previous crash, restoring");
+        let hidden = parse_hidden_records(&text);
+        if hidden.is_empty() {
+            // 一条都解析不出来：保留记录，下次启动再试，别把唯一线索删了
+            log::warn!("super screen: record has no usable entry, keeping it");
+            return;
+        }
+        restore_hidden_displays_inner(&hidden);
+        clear_persist();
+        return;
+    }
+
+    // 没有落盘记录就什么都不做。
+    // 不做"扫描所有 0x0 屏并恢复"的兜底：privacy mode 用的是完全相同的
+    // 0x0 + (10000,10000) 手法，盲目恢复会把正在用的隐私屏拆掉、暴露本地桌面。
+    // 正常情况下 hide_physical_displays 一定会先落盘，走不到这里。
+}
+
+/// 恢复被 `hide_physical_displays` 关掉的物理屏。
+#[cfg(windows)]
+pub fn restore_hidden_displays(hidden: &[HiddenDisplay]) {
+    if hidden.is_empty() {
+        clear_persist();
+        return;
+    }
+    restore_hidden_displays_inner(hidden);
+    clear_persist();
+}
+
+/// 如果落盘记录属于**当前进程**，说明本进程正在隐藏物理屏但内存里的
+/// `HiddenDisplay` 列表丢了（典型场景：hide 的 spawn_blocking 已完成，但
+/// 等待它的连接任务被取消，返回值被丢弃）。这里按记录恢复，避免用户黑屏。
+#[cfg(windows)]
+pub fn restore_persisted_hidden_if_owned_by_current_process() {
+    let path = hidden_persist_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let owns = text
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("pid="))
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(|pid| pid == std::process::id())
+        .unwrap_or(false);
+    if !owns {
+        return;
+    }
+    log::warn!("super screen: restoring displays from own persist record");
+    let hidden = parse_hidden_records(&text);
+    if !hidden.is_empty() {
+        restore_hidden_displays_inner(&hidden);
+    }
+    clear_persist();
+}
+
+#[cfg(windows)]
+fn restore_hidden_displays_inner(hidden: &[HiddenDisplay]) {
+    if hidden.is_empty() {
+        return;
+    }
+    unsafe {
+        for h in hidden {
+            let mut dm = h.original;
+            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            dm.dmFields |= DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+            let rc = ChangeDisplaySettingsExW(
+                h.dev_name.as_ptr(),
+                &mut dm,
+                NULL as _,
+                CDS_UPDATEREGISTRY | CDS_NORESET,
+                NULL,
+            );
+            if rc == DISP_CHANGE_SUCCESSFUL {
+                log::info!("super screen: restored physical display {}", h.name);
+            } else {
+                log::warn!("super screen: restore {} failed, code {}", h.name, rc);
+            }
+        }
+        ChangeDisplaySettingsExW(std::ptr::null(), NULL as _, NULL as _, 0, NULL);
+    }
+}
+
+/// 回滚到快照拓扑。1610（配置无效）时按 600/1200ms 重试。
+#[cfg(windows)]
+pub fn restore_display_topology(snap: &DisplayTopologySnapshot) -> ResultType<()> {
+    unsafe {
+        let mut last = 0;
+        for attempt in 0..3u64 {
+            let ret = SetDisplayConfig(
+                snap.paths.len() as u32,
+                snap.paths.as_ptr(),
+                snap.modes.len() as u32,
+                snap.modes.as_ptr(),
+                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES,
+            );
+            if ret == 0 {
+                return Ok(());
+            }
+            last = ret;
+            std::thread::sleep(std::time::Duration::from_millis(600 * (attempt + 1)));
+        }
+        bail!("SetDisplayConfig restore failed, code {}", last);
+    }
+}
+
+#[cfg(windows)]
+fn wide_eq_nul(a: &[u16], b: &[u16]) -> bool {
+    let mut i = 0usize;
+    loop {
+        let ca = *a.get(i).unwrap_or(&0);
+        let cb = *b.get(i).unwrap_or(&0);
+        if ca != cb {
+            return false;
+        }
+        if ca == 0 {
+            return true;
+        }
+        i += 1;
+        if i > 256 {
+            return false;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn source_gdi_name(src: &DISPLAYCONFIG_PATH_SOURCE_INFO) -> Option<[u16; 32]> {
+    unsafe {
+        let mut info: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+        info.header._type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        info.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+        info.header.adapterId = src.adapterId;
+        info.header.id = src.id;
+        if DisplayConfigGetDeviceInfo(&mut info.header) == 0 {
+            Some(info.viewGdiDeviceName)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn find_source_for_display(name: &str) -> Option<DISPLAYCONFIG_PATH_SOURCE_INFO> {
+    let (paths, _) = query_display_config()?;
+    let want: Vec<u16> = name.encode_utf16().collect();
+    for p in paths {
+        if let Some(gdi) = source_gdi_name(&p.sourceInfo) {
+            if wide_eq_nul(&gdi, &want) {
+                return Some(p.sourceInfo);
+            }
+        }
+    }
+    None
+}
+
+// Windows 允许的缩放档位（公开文档之外，实测自系统设置面板）
+#[cfg(windows)]
+const DPI_VALS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+/// 读取 source 的缩放档位：返回 (min_rel, cur_rel, max_rel)，均相对推荐值。
+/// 注意 DPI 缩放是 source 的属性，不是 target 的。
+#[cfg(windows)]
+fn get_dpi_scale(source: &DISPLAYCONFIG_PATH_SOURCE_INFO) -> Option<(i32, i32, i32)> {
+    unsafe {
+        let mut packet: DisplayConfigGetDpiScale = std::mem::zeroed();
+        packet.header._type = (-3i32) as u32; // DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE
+        packet.header.size = std::mem::size_of::<DisplayConfigGetDpiScale>() as u32;
+        packet.header.adapterId = source.adapterId;
+        packet.header.id = source.id;
+        if DisplayConfigGetDeviceInfo(&mut packet.header) == 0 {
+            Some((
+                packet.min_scale_rel,
+                packet.cur_scale_rel,
+                packet.max_scale_rel,
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn set_dpi_scale(source: &DISPLAYCONFIG_PATH_SOURCE_INFO, rel: i32) -> bool {
+    unsafe {
+        let mut packet: DisplayConfigSetDpiScale = std::mem::zeroed();
+        packet.header._type = (-4i32) as u32; // DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE
+        packet.header.size = std::mem::size_of::<DisplayConfigSetDpiScale>() as u32;
+        packet.header.adapterId = source.adapterId;
+        packet.header.id = source.id;
+        packet.scale_rel = rel;
+        DisplayConfigSetDeviceInfo(&packet.header) == 0
+    }
+}
+
+/// 把指定显示器的缩放设成目标百分比（按系统档位表取最近值）。
+#[cfg(windows)]
+pub fn set_display_dpi_percent(name: &str, percent: u32) -> ResultType<()> {
+    let source = find_source_for_display(name)
+        .ok_or_else(|| anyhow!("display '{}' not found in display config", name))?;
+    let (min_rel, _cur_rel, max_rel) =
+        get_dpi_scale(&source).ok_or_else(|| anyhow!("get dpi scale failed"))?;
+    // 推荐值往下有 min_steps 档，档位索引 = min_steps + rel
+    let min_steps = (min_rel as i64).unsigned_abs() as i32;
+    let mut idx = 0i32;
+    let mut best = i32::MAX;
+    for (i, v) in DPI_VALS.iter().enumerate() {
+        let diff = (*v as i32 - percent as i32).abs();
+        if diff < best {
+            best = diff;
+            idx = i as i32;
+        }
+    }
+    let rel = (idx - min_steps).clamp(min_rel, max_rel);
+    if set_dpi_scale(&source, rel) {
+        // 回读一次，日志里记录真正生效的档位
+        let applied = get_dpi_scale(&source)
+            .map(|(m, c, _)| {
+                let steps = (m as i64).unsigned_abs() as i32 + c;
+                DPI_VALS.get(steps.max(0) as usize).copied().unwrap_or(0)
+            })
+            .unwrap_or(0);
+        log::info!(
+            "DPI: set '{}' to {}% (rel={}, applied={}%, recommended={}%, range=[{},{}])",
+            name,
+            percent,
+            rel,
+            applied,
+            DPI_VALS.get(min_steps as usize).copied().unwrap_or(0),
+            min_rel,
+            max_rel
+        );
+        Ok(())
+    } else {
+        bail!("set dpi scale failed")
+    }
+}
+
 pub fn user_accessible_folder() -> ResultType<PathBuf> {
     let disk = std::env::var("SystemDrive").unwrap_or("C:".to_string());
     let dir1 = PathBuf::from(format!("{}\\ProgramData", disk));
@@ -3222,6 +4147,73 @@ pub fn user_accessible_folder() -> ResultType<PathBuf> {
 #[inline]
 pub fn uninstall_cert() -> ResultType<()> {
     cert::uninstall_cert()
+}
+
+/// 把安装目录里的 RustDeskIddDriver.cer 导入 Root + TrustedPublisher。
+///
+/// 为什么必须做：IDD 驱动用的是自签名证书（CN=RustDesk SuperScreen Test），
+/// 签名链终止不到微软根证书，signtool 报 "Signing Cert does not chain to a
+/// Microsoft Root Cert"，Newdev 的 InstallUpdate 会直接拒绝安装。
+/// 先把它当根证书和受信任发布者装进本机存储，驱动签名校验才能过。
+///
+/// 只用 certutil 而不自己调 CertAddCertificateContextToStore：这台机器上
+/// certutil 一定存在，少写 200 行 crypto API，也少一处签名/编码踩坑点。
+#[cfg(windows)]
+pub fn install_driver_cert() -> ResultType<()> {
+    let exe = std::env::current_exe()?;
+    let Some(dir) = exe.parent() else {
+        bail!("no exe parent dir");
+    };
+    install_driver_cert_in(dir)
+}
+
+/// 从指定目录导入驱动证书。
+///
+/// 单独拆出来是因为安装时 current_exe 还在临时解压目录，
+/// 而证书在目标安装目录，两者不是同一个地方。
+pub fn install_driver_cert_in(dir: &std::path::Path) -> ResultType<()> {
+    let cer = dir.join("RustDeskIddDriver.cer");
+    if !cer.exists() {
+        // 驱动没随包分发时不算失败：可能用的是系统里已有的正式签名驱动
+        log::info!("driver cert not found at {}, skip", cer.display());
+        return Ok(());
+    }
+    for store in ["Root", "TrustedPublisher"] {
+        let out = std::process::Command::new("certutil")
+            .args(["-addstore", "-f", store, &cer.to_string_lossy()])
+            .output()?;
+        if !out.status.success() {
+            // 失败不 bail：证书可能已存在，重复导入会报错但无实际影响
+            log::warn!(
+                "certutil -addstore {} failed: {}",
+                store,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 装好文件之后，把虚拟显示器驱动注册进系统。
+///
+/// 为什么放在 Rust 里而不是外部 .bat：用户装完软件，安装目录里不该多出
+/// 一个 install.bat —— 正常软件都没有这种东西，而且它会被 robocopy
+/// 一路拷进 Program Files，长期留在那儿。
+///
+/// 失败不返回 Err：驱动装不上只影响超级屏，基础远程功能仍应可用。
+pub fn install_virtual_display_driver(dir: &std::path::Path) {
+    if !crate::virtual_display_manager::is_virtual_display_supported() {
+        log::info!("virtual display not supported on this Windows version, skip driver");
+        return;
+    }
+    if let Err(e) = install_driver_cert_in(dir) {
+        log::warn!("install driver cert failed: {}", e);
+    }
+    if let Err(e) = crate::virtual_display_manager::rustdesk_idd::install_update_driver() {
+        log::warn!("install IDD driver failed: {}", e);
+    } else {
+        log::info!("IDD driver installed");
+    }
 }
 
 mod cert {
@@ -4812,9 +5804,22 @@ fn get_pids<S: AsRef<str>>(name: S) -> ResultType<Vec<u32>> {
 pub fn is_msi_installed() -> std::io::Result<bool> {
     let (subkey, _, _, _) = get_install_info();
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let install_key = hklm.open_subkey(subkey.strip_prefix(HKLM_PREFIX).unwrap_or(&subkey))?;
-    Ok(MSI_WINDOWS_INSTALLER_VALUE
-        == install_key.get_value::<u32, _>(REG_NAME_WINDOWS_INSTALLER)?)
+    // 优先按新版本的方式，从安装键读取 WindowsInstaller 值
+    if let Ok(install_key) = hklm.open_subkey(subkey.strip_prefix(HKLM_PREFIX).unwrap_or(&subkey)) {
+        if let Ok(v) = install_key.get_value::<u32, _>(REG_NAME_WINDOWS_INSTALLER) {
+            return Ok(MSI_WINDOWS_INSTALLER_VALUE == v);
+        }
+    }
+    // exe 安装（自解压/安装器）不写这个值：退回卸载项里读，缺省按非 MSI 处理
+    let is_msi: u32 = hklm
+        .open_subkey(format!(
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
+            crate::get_app_name()
+        ))
+        .ok()
+        .and_then(|k| k.get_value::<u32, _>("WindowsInstaller").ok())
+        .unwrap_or(0);
+    Ok(is_msi == 1)
 }
 
 pub fn is_cur_exe_the_installed() -> bool {

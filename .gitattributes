@@ -1,1 +1,12 @@
 * text=auto
+
+# Windows 批处理必须是 CRLF，否则在 Linux runner 上 checkout 后
+# 拿到 LF 版本，用户双击运行时会出错（cmd 对 LF 容错差）。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 驱动和证书是二进制，禁止任何换行/编码转换，否则签名立刻失效
+*.dll binary
+*.cat binary
+*.cer binary
+*.inf binary

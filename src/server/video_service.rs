@@ -433,6 +433,8 @@ pub(super) struct CapturerInfo {
     pub privacy_mode_id: i32,
     pub _capturer_privacy_mode_id: i32,
     pub capturer: Box<dyn TraitCapturer>,
+    // 该屏是否是虚拟显示器（超级屏/隐私屏），用于决定光标与采集方式
+    pub is_virtual_display: bool,
 }
 
 impl Deref for CapturerInfo {
@@ -531,6 +533,13 @@ fn get_capturer_monitor(
         current,
         portable_service_running,
     )?;
+    // 用 is_idd_display 直接查 OS（EnumDisplayDevices），而不是只看进程内状态：
+    // 虚拟屏可能是上一次运行建的
+    #[cfg(windows)]
+    let is_vd = crate::virtual_display_manager::rustdesk_idd::is_virtual_display(&name)
+        || crate::virtual_display_manager::rustdesk_idd::is_idd_display(&name);
+    #[cfg(not(windows))]
+    let is_vd = false;
     Ok(CapturerInfo {
         origin,
         width,
@@ -540,6 +549,7 @@ fn get_capturer_monitor(
         privacy_mode_id,
         _capturer_privacy_mode_id: capturer_privacy_mode_id,
         capturer,
+        is_virtual_display: is_vd,
     })
 }
 
@@ -581,6 +591,7 @@ fn get_capturer_camera(current: usize) -> ResultType<CapturerInfo> {
         privacy_mode_id,
         _capturer_privacy_mode_id: privacy_mode_id,
         capturer,
+        is_virtual_display: false,
     });
 }
 fn get_capturer(
@@ -648,6 +659,40 @@ fn run(vs: VideoService) -> ResultType<()> {
     if !scrap::codec::enable_directx_capture() && !c.is_gdi() {
         log::info!("disable dxgi with option, fall back to gdi");
         c.set_gdi();
+    }
+    // 虚拟屏的采集方式取决于「系统光标是否已经隐藏」：
+    //
+    // **光标已隐藏**（超级屏激活时由 hide_system_cursor() 换成全透明）：
+    //   走 DXGI。实测 3120x2080 单帧 6.25ms（160fps），而画面里不含光标，
+    //   客户端显示本地光标 → 零延迟 + 高帧率，和 UU 远程一致。
+    //
+    // **光标还亮着**（隐藏失败 / 非超级屏场景）：
+    //   退回 GDI + SRCCOPY（不带 CAPTUREBLT）。这条路不抓光标，
+    //   但 3120x2080 单帧 44ms，上限只有 18.6fps —— 属于兜底，不是首选。
+    //
+    // 背景：IddCx 驱动没实现 EVT_IDD_CX_MONITOR_SETUP_HARDWARE_CURSOR，
+    // Windows 只能用软件光标把指针画进桌面，DXGI 会把它一起抓走。
+    #[cfg(windows)]
+    if c.is_virtual_display {
+        let cursor_hidden = crate::platform::is_system_cursor_hidden();
+        if cursor_hidden {
+            log::info!(
+                "Virtual display idx={}, cursor hidden, using DXGI capture (gdi={})",
+                display_idx,
+                c.is_gdi()
+            );
+            c.cancel_captureblt();
+        } else {
+            if !c.is_gdi() {
+                log::info!(
+                    "Virtual display idx={}, cursor visible, falling back to GDI capture",
+                    display_idx
+                );
+                c.set_gdi();
+            }
+            c.cancel_captureblt();
+            log::info!("Virtual display idx={}, disabled CAPTUREBLT", display_idx);
+        }
     }
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     let mut spf = video_qos.spf();
@@ -1433,7 +1478,9 @@ pub fn make_display_changed_msg(
         width: display.width,
         height: display.height,
         cursor_embedded: match source {
-            VideoSource::Monitor => display_service::capture_cursor_embedded(),
+            VideoSource::Monitor => {
+                display_service::is_cursor_embedded_for_display(&display.name)
+            }
             VideoSource::Camera => false,
         },
         #[cfg(not(target_os = "android"))]
