@@ -36,6 +36,12 @@ class FlutterWindow : public Win32Window {
 
   // Number of force-redraw attempts made so far.
   UINT force_redraw_tries_ = 0;
+
+  // Win32Window already moves the child window to the new size, but some Flutter
+  // engine builds (3.47 locally) do not rebuild the surface when the window is
+  // resized externally via SetWindowPos, leaving the UI laid out at the old
+  // size. A debounced timer (see kResizeNudgeTimerId in the .cpp file) re-pushes
+  // the child size once the drag settles so the metrics reach the engine again.
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

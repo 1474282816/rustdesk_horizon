@@ -59,6 +59,12 @@ constexpr UINT kForceRedrawMaxTries = 25;
 // per call (each nudge re-enters the 100ms resize wait).
 constexpr UINT kForceRedrawCheapTries = 2;
 
+// Timer used to re-push the child window size after WM_SIZE (see the WM_SIZE
+// branch of MessageHandler). SetTimer with the same id restarts the timer, so a
+// continuous drag only fires once it settles.
+constexpr UINT_PTR kResizeNudgeTimerId = 0xFB16;
+constexpr UINT kResizeNudgeIntervalMs = 120;
+
 // A nonzero intermediate width can time out before Flutter resizes its surface.
 // Restoring the old width then leaves that intermediate resize pending. Zero
 // width resends metrics without creating a new resize target, as in the plugin.
@@ -192,6 +198,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
     case WM_TIMER:
+      if (wparam == kResizeNudgeTimerId) {
+        KillTimer(hwnd, kResizeNudgeTimerId);
+        if (flutter_controller_) {
+          ForceChildRefresh(flutter_controller_->view()->GetNativeWindow());
+        }
+        return 0;
+      }
       if (wparam == kForceRedrawTimerId) {
         if (!flutter_controller_) {
           KillTimer(hwnd, kForceRedrawTimerId);
@@ -231,6 +244,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       if (wparam == TRUE && !first_frame_rendered_ && flutter_controller_) {
         force_redraw_tries_ = 0;
         SetTimer(hwnd, kForceRedrawTimerId, kForceRedrawIntervalMs, nullptr);
+      }
+      break;
+    case WM_SIZE:
+      // Win32Window already synced the child size; push it once more from the
+      // next message-loop turn for engine builds that do not rebuild the surface
+      // on MoveWindow (observed with 3.47 locally, content stays at old size).
+      // Debounced: every WM_SIZE restarts the timer, so a live drag only nudges
+      // once when it settles.
+      if (flutter_controller_) {
+        SetTimer(hwnd, kResizeNudgeTimerId, kResizeNudgeIntervalMs, nullptr);
       }
       break;
   }
