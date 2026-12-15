@@ -398,7 +398,7 @@ impl PipeWireRecorder {
             Err(e) => {
                 warn!(
                     "[gstreamer] System-memory pipeline {} failed ({}), retrying with linear DMA-BUF",
-                    capturable.fd.as_raw_fd(),
+                    capturable.fd.as_ref().map_or(-1, |f| f.as_raw_fd()),
                     e
                 );
                 // Release the PipeWire stream before the next pipeline connects to the same node.
@@ -479,7 +479,7 @@ fn build_dmabuf_pipeline(capturable: &PipeWireCapturable) -> ResultType<(gst::Pi
 
     debug!(
         "[gstreamer] Setting DMA-BUF pipeline {} to PLAYING state...",
-        capturable.fd.as_raw_fd()
+        capturable.fd.as_ref().map_or(-1, |f| f.as_raw_fd())
     );
     if let Err(e) = pipeline.set_state(gst::State::Playing) {
         if let Err(e) = pipeline.set_state(gst::State::Null) {
