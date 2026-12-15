@@ -544,6 +544,33 @@ impl Subscriber for ConnInner {
     }
 }
 
+/// 控制端上报客户端分辨率的聊天消息前缀，用来给虚拟屏（超级屏）建同尺寸屏幕。
+/// 这是内部协议消息，不能透传给连接管理器的聊天窗口。
+const VD_RES_PREFIX: &str = "#vd_res ";
+/// 虚拟屏接受的分辨率范围。下限挡住明显错误的极小值，上限对齐 8K/5K 的驱动能力。
+const VD_RES_MIN_W: u32 = 640;
+const VD_RES_MAX_W: u32 = 7680;
+const VD_RES_MIN_H: u32 = 480;
+const VD_RES_MAX_H: u32 = 4320;
+
+/// 解析 `#vd_res <宽>x<高>`。
+///
+/// 前缀、分隔符、数值、范围任一不合格都返回 `None`，调用方据此把消息丢弃并记日志，
+/// 不进入 VdController，避免脏数据把虚拟屏建成非法尺寸。
+fn parse_vd_resolution(text: &str) -> Option<(u32, u32)> {
+    let res = text.strip_prefix(VD_RES_PREFIX)?;
+    let (w, h) = res.split_once('x')?;
+    let w: u32 = w.parse().ok()?;
+    let h: u32 = h.parse().ok()?;
+    if !(VD_RES_MIN_W..=VD_RES_MAX_W).contains(&w) {
+        return None;
+    }
+    if !(VD_RES_MIN_H..=VD_RES_MAX_H).contains(&h) {
+        return None;
+    }
+    Some((w, h))
+}
+
 const TEST_DELAY_TIMEOUT: Duration = Duration::from_secs(1);
 const SEC30: Duration = Duration::from_secs(30);
 const H1: Duration = Duration::from_secs(3600);
@@ -4140,31 +4167,22 @@ impl Connection<'_> {
                         // 传给被控端，超级屏据此生成同尺寸的虚拟屏。这是内部协议消息，
                         // 不能透传给连接管理器的聊天窗口。
                         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                        if c.text.starts_with("#vd_res ") {
+                        if c.text.starts_with(VD_RES_PREFIX) {
                             log::info!("VD: received chat '{}'", c.text);
-                            if let Some(res) = c.text.strip_prefix("#vd_res ") {
-                                let parts: Vec<&str> = res.split('x').collect();
-                                if parts.len() == 2 {
-                                    if let (Ok(w), Ok(h)) =
-                                        (parts[0].parse::<u32>(), parts[1].parse::<u32>())
-                                    {
-                                        if (640..=7680).contains(&w) && (480..=4320).contains(&h) {
-                                            log::info!("VD: stored resolution {}x{}", w, h);
-                                            let decisions = self.vd_controller.handle_resolution(w, h);
-                                            if !decisions.is_empty() {
-                                                log::info!(
-                                                    "VD: processing {} deferred toggle(s) with resolution {}x{}",
-                                                    decisions.len(), w, h
-                                                );
-                                            }
-                                            for decision in decisions {
-                                                self.execute_vd_decision(decision).await;
-                                            }
-                                        } else {
-                                            log::warn!("VD: resolution {}x{} out of range", w, h);
-                                        }
-                                    }
+                            if let Some((w, h)) = parse_vd_resolution(&c.text) {
+                                log::info!("VD: stored resolution {}x{}", w, h);
+                                let decisions = self.vd_controller.handle_resolution(w, h);
+                                if !decisions.is_empty() {
+                                    log::info!(
+                                        "VD: processing {} deferred toggle(s) with resolution {}x{}",
+                                        decisions.len(), w, h
+                                    );
                                 }
+                                for decision in decisions {
+                                    self.execute_vd_decision(decision).await;
+                                }
+                            } else {
+                                log::warn!("VD: rejected malformed resolution '{}'", c.text);
                             }
                             self.update_auto_disconnect_timer();
                         } else {
@@ -7942,6 +7960,50 @@ fn ip_whitelist_entries(option: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod test {
+    use super::parse_vd_resolution;
+
+    #[test]
+    fn vd_res_parses_a_typical_phone_screen() {
+        assert_eq!(parse_vd_resolution("#vd_res 2340x1080"), Some((2340, 1080)));
+    }
+
+    #[test]
+    fn vd_res_parses_the_range_boundaries() {
+        assert_eq!(parse_vd_resolution("#vd_res 640x480"), Some((640, 480)));
+        assert_eq!(
+            parse_vd_resolution("#vd_res 7680x4320"),
+            Some((7680, 4320))
+        );
+    }
+
+    #[test]
+    fn vd_res_rejects_out_of_range_sizes() {
+        // 低于下限：手机软键盘弹出的 0 尺寸、缩放到 1px 的窗口都落在这里
+        assert_eq!(parse_vd_resolution("#vd_res 639x1080"), None);
+        assert_eq!(parse_vd_resolution("#vd_res 2340x479"), None);
+        // 高于上限：超过 8K 一定是脏数据，建屏会让驱动拒绝
+        assert_eq!(parse_vd_resolution("#vd_res 7681x4320"), None);
+        assert_eq!(parse_vd_resolution("#vd_res 3840x4321"), None);
+    }
+
+    #[test]
+    fn vd_res_rejects_malformed_messages() {
+        // 没有前缀，按普通聊天处理
+        assert_eq!(parse_vd_resolution("2340x1080"), None);
+        // 前缀后面缺内容
+        assert_eq!(parse_vd_resolution("#vd_res "), None);
+        assert_eq!(parse_vd_resolution("#vd_res"), None);
+        // 分隔符不对
+        assert_eq!(parse_vd_resolution("#vd_res 2340*1080"), None);
+        assert_eq!(parse_vd_resolution("#vd_res 2340x"), None);
+        assert_eq!(parse_vd_resolution("#vd_res x1080"), None);
+        // 三个分量
+        assert_eq!(parse_vd_resolution("#vd_res 2340x1080x60"), None);
+        // 非数字
+        assert_eq!(parse_vd_resolution("#vd_res axb"), None);
+        assert_eq!(parse_vd_resolution("#vd_res -2340x1080"), None);
+    }
+
     #[allow(unused)]
     use super::*;
 

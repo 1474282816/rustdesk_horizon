@@ -6376,28 +6376,6 @@ pub mod linux_evdi {
 
         /// Test D: #vd_res parsing has range validation.
         #[test]
-        fn vd_res_parsing_has_range_validation() {
-            let src = include_str!("server/connection.rs");
-            // Must contain range checks
-            assert!(
-                src.contains("(640..=7680)"),
-                "connection.rs must validate width range 640-7680"
-            );
-            assert!(
-                src.contains("(480..=4320)"),
-                "connection.rs must validate height range 480-4320"
-            );
-            // Must split on 'x'
-            assert!(
-                src.contains("split('x')"),
-                "connection.rs must split #vd_res on 'x'"
-            );
-            // Must parse as u32
-            assert!(
-                src.contains("parse::<u32>()"),
-                "connection.rs must parse resolution as u32"
-            );
-        }
 
         /// Test E: EDID for 2340x1080 (Samsung phone resolution) is valid.
         /// DTD1 starts at byte 54: [pixel_clock_lo, pixel_clock_hi, h_active_lo,
