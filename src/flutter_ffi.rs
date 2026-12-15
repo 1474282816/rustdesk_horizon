@@ -1835,11 +1835,18 @@ pub fn main_get_software_update_url() {
 /// 只负责发起，结果通过 `check_software_update_finish` 事件回传
 /// （status: update / latest / error）。检查要连多个更新源，国内直连
 /// GitHub 常超时，同步返回会把 UI 冻住十几秒。
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn main_check_update_manual() {
-    // 走 1.5.5 的更新检查通道：manually_check_update 给自动更新线程发 CheckUpdate。
-    if let Err(e) = crate::updater::manually_check_update() {
-        log::error!("manually_check_update failed: {}", e);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        // Mobile has no update-check entry point.
+        return;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        // Use the 1.5.5 updater channel: manually_check_update posts CheckUpdate.
+        if let Err(e) = crate::updater::manually_check_update() {
+            log::error!("manually_check_update failed: {}", e);
+        }
     }
 }
 
