@@ -42,6 +42,9 @@ class PlatformFFI {
   final _toAndroidChannel = const MethodChannel('mChannel');
 
   RustdeskImpl get ffiBind => _ffiBind;
+
+  /// 测试用：把绑定替换成假的实现，避免真的加载动态库
+  void setBindingForTesting(RustdeskImpl binding) => _ffiBind = binding;
   F3? _session_get_rgba;
 
   static get localeName => Platform.localeName;

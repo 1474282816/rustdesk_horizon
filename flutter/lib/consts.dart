@@ -4,6 +4,8 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 
+export 'common/widgets/keyboard_shortcuts/shortcut_constants.dart';
+
 const int kMaxVirtualDisplayCount = 4;
 const int kAllVirtualDisplay = -1;
 
@@ -703,3 +705,63 @@ extension WindowsTargetExt on int {
 }
 
 const kCheckSoftwareUpdateFinish = 'check_software_update_finish';
+
+// 重放 1.5.5 时丢失的定制项常量
+const String kPrivacyModeImplMag = 'privacy_mode_impl_mag';
+const String kPrivacyModeImplExcludeFromCapture =
+    'privacy_mode_impl_exclude_from_capture';
+const String kOptionKeyboardMode = "keyboard_mode";
+const String kOptionAllowUnicodeInput = "allow-unicode-input";
+const String kOptionIdWhitelist = "id-whitelist";
+const String kOptionAllowDrmCapture = "allow-drm-capture";
+const String kOptionHideRecordingButton = "hide-recording-button";
+const String kOptionAllowTerminalClipboardWrite =
+    "allow-terminal-clipboard-write";
+const String kTerminalClipboardWriteUnconfigured = "";
+const String kTerminalClipboardWriteAllowed = "Y";
+const String kTerminalClipboardWriteDenied = "N";
+const String kOptionEnablePrivacyMode = "enable-privacy-mode";
+const String kOptionEnablePermChangeInAcceptWindow =
+    "enable-perm-change-in-accept-window";
+const String kOptionHideElevateButtonInAcceptWindow =
+    "hide-elevate-button-in-accept-window";
+const String kOptionRemoteMenubarEdge = "remote-menubar-edge";
+const String kOptionRemoteMenubarFraction = "remote-menubar-frac";
+const String kOptionAllowMultiEdgeToolbarDock =
+    "allow-multi-edge-toolbar-dock";
+const String kOptionAbTagsPanelWidth = "ab-tags-panel-width";
+const String kOptionAccessibleDevicesPanelWidth =
+    "accessible-devices-panel-width";
+const String kOptionEnablePortForwardMux = "enable-port-forward-mux";
+const String kOptionEnableTcpPunch = "enable-tcp-punch";
+const String kOptionAllowSyncClipboardBetweenSessions =
+    "allow-sync-clipboard-between-sessions";
+const String kOptionEnableWebrtc = "enable-webrtc";
+const String kOptionRelayFallbackDelay = "relay-fallback-delay";
+const String kOptionTrustedDeviceExpiration = "trusted-device-expiration-days";
+const String kOptionAllowMonitorSwitchMainToolbar = "allow-monitor-switch-main-toolbar";
+const String kOptionAllowMonitorSwitchMinToolbar = "allow-monitor-switch-min-toolbar";
+const String kOptionShowTerminalCtrlKeys = "show-terminal-extra-ctrl-keys";
+const String kOptionHideStopService = "hide-stop-service";
+const String kOptionHideAccountPasswordLogin = "hide-account-password-login";
+const String kOptionHideViewCameraMenu = "hide-view-camera-menu";
+const String kOptionHideTerminalMenu = "hide-terminal-menu";
+const String kOptionHideTcpTunnelingMenu = "hide-tcp-tunneling-menu";
+const String kOptionHideToolbarOsPassword = "hide-toolbar-os-password";
+const String kOptionHideToolbarSendClipboardKeystrokes =
+    "hide-toolbar-send-clipboard-keystrokes";
+const String kOptionHideToolbarViewCamera = "hide-toolbar-view-camera";
+const String kOptionHideToolbarTerminal = "hide-toolbar-terminal";
+const String kOptionHideToolbarTcpTunneling = "hide-toolbar-tcp-tunneling";
+const String kOptionHideToolbarSwitchSides = "hide-toolbar-switch-sides";
+const String kOptionHideToolbarScreenshot = "hide-toolbar-screenshot";
+const String kOptionHideToolbarVoiceCall = "hide-toolbar-voice-call";
+const String kOptionHideToolbarDisplaySettings =
+    "hide-toolbar-display-settings";
+const String kOptionHideToolbarKeyboardSettings =
+    "hide-toolbar-keyboard-settings";
+const String kOptionQuitButtonText = "quit-button-text";
+const String kOptionHideGeneralSetting = "hide-general-settings";
+const String kOptionAllowDeepLinkPassword = "allow-deep-link-password";
+const String kOptionAllowDeepLinkServerSettings =
+    "allow-deep-link-server-settings";
