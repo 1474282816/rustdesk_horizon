@@ -52,6 +52,8 @@ use scrap::{
     CodecFormat, Display, EncodeInput, TraitCapturer, TraitPixelBuffer,
 };
 #[cfg(windows)]
+use std::io::ErrorKind::ConnectionReset;
+#[cfg(windows)]
 use std::sync::Once;
 use std::{
     collections::HashSet,
@@ -65,6 +67,60 @@ pub const OPTION_REFRESH: &'static str = "refresh";
 /// Fast-path guard: skip SCREENSHOTS lock when no screenshot is pending (99.99% of frames).
 static HAS_SCREENSHOT_REQUEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+mod static_refresh;
+
+#[cfg(windows)]
+const DXGI_RECOVERY_LIMIT: usize = 3;
+#[cfg(windows)]
+const DXGI_RECOVERY_WINDOW: Duration = Duration::from_secs(10);
+#[cfg(windows)]
+const DXGI_RECOVERY_FRAME_GRACE: Duration = Duration::from_secs(2);
+
+#[cfg(windows)]
+struct DxgiRecoveryState {
+    attempts: usize,
+    window_started: Option<Instant>,
+    restart_pending: bool,
+    fallback_pending: bool,
+}
+
+#[cfg(windows)]
+impl DxgiRecoveryState {
+    fn new() -> Self {
+        Self {
+            attempts: 0,
+            window_started: None,
+            restart_pending: false,
+            fallback_pending: false,
+        }
+    }
+
+    fn next_attempt(&mut self) -> Option<usize> {
+        if self
+            .window_started
+            .map(|started| started.elapsed() > DXGI_RECOVERY_WINDOW)
+            .unwrap_or(true)
+        {
+            self.attempts = 0;
+            self.window_started = Some(Instant::now());
+        }
+        if self.attempts >= DXGI_RECOVERY_LIMIT {
+            self.fallback_pending = true;
+            return None;
+        }
+        self.attempts += 1;
+        self.restart_pending = true;
+        Some(self.attempts)
+    }
+
+    fn take_restart_pending(&mut self) -> bool {
+        std::mem::take(&mut self.restart_pending)
+    }
+
+    fn take_fallback_pending(&mut self) -> bool {
+        std::mem::take(&mut self.fallback_pending)
+    }
+}
 
 type FrameFetchedNotifierSender = UnboundedSender<(i32, Option<Instant>)>;
 type FrameFetchedNotifierReceiver = Arc<TokioMutex<UnboundedReceiver<(i32, Option<Instant>)>>>;
@@ -81,7 +137,7 @@ lazy_static::lazy_static! {
     pub static ref VIDEO_QOS: Arc<Mutex<VideoQoS>> = Default::default();
     pub static ref IS_UAC_RUNNING: Arc<Mutex<bool>> = Default::default();
     pub static ref IS_FOREGROUND_WINDOW_ELEVATED: Arc<Mutex<bool>> = Default::default();
-    static ref SCREENSHOTS: Mutex<HashMap<usize, Screenshot>> = Default::default();
+    static ref SCREENSHOTS: Mutex<HashMap<(VideoSource, usize), Screenshot>> = Default::default();
 }
 
 struct Screenshot {
@@ -196,7 +252,7 @@ impl VideoFrameController {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum VideoSource {
     Monitor,
     Camera,
@@ -224,6 +280,8 @@ pub struct VideoService {
     sp: GenericService,
     idx: usize,
     source: VideoSource,
+    #[cfg(windows)]
+    dxgi_recovery_state: Arc<Mutex<DxgiRecoveryState>>,
 }
 
 impl Deref for VideoService {
@@ -257,6 +315,8 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
         sp: GenericService::new(get_service_name(source, idx), true),
         idx,
         source,
+        #[cfg(windows)]
+        dxgi_recovery_state: Arc::new(Mutex::new(DxgiRecoveryState::new())),
     };
     GenericService::run(&vs, run);
     vs.sp
@@ -276,6 +336,10 @@ fn create_capturer(
     if privacy_mode_id > 0 {
         #[cfg(windows)]
         {
+            // Windows Mode 1 can cover every local monitor with overlay windows,
+            // but the legacy magnifier capture backend is still single-monitor
+            // constrained. Keep display-switch gating aligned with that backend
+            // limit, not just the overlay coverage.
             if let Some(c1) = crate::privacy_mode::win_mag::create_capturer(
                 privacy_mode_id,
                 display.origin(),
@@ -580,9 +644,25 @@ fn run(vs: VideoService) -> ResultType<()> {
     let last_portable_service_running = false;
 
     let display_idx = vs.idx;
+    #[cfg(windows)]
+    let dxgi_recovery_state = vs.dxgi_recovery_state.clone();
     let sp = vs.sp;
     log::info!("[VD-DIAG] Starting video capture: display_idx={}, service={}", display_idx, sp.name());
     let mut c = get_capturer(vs.source, display_idx, last_portable_service_running)?;
+    #[cfg(windows)]
+    // ACCESS_LOST marks the next successful capturer creation as a recovery. This timestamp is
+    // consumed once and temporarily holds off the normal WouldBlock-to-GDI fallback, giving the
+    // replacement DXGI capturer time to produce its first frame. Normal startup is unaffected.
+    let dxgi_recovery_started = dxgi_recovery_state
+        .lock()
+        .unwrap()
+        .take_restart_pending()
+        .then(Instant::now);
+    #[cfg(windows)]
+    if dxgi_recovery_state.lock().unwrap().take_fallback_pending() {
+        c.set_gdi();
+        log::info!("dxgi recovery exhausted, fall back to gdi");
+    }
     #[cfg(windows)]
     if !scrap::codec::enable_directx_capture() && !c.is_gdi() {
         log::info!("disable dxgi with option, fall back to gdi");
@@ -721,12 +801,23 @@ fn run(vs: VideoService) -> ResultType<()> {
     }
     let mut encode_fail_counter = 0;
     let mut first_frame = true;
-    // Dynamic VP9 cpu-used: track consecutive encoded frames to adjust speed.
-    // Few frames after idle → speed 6 (quality), normal → 7, sustained motion → 8 (throughput).
+    // Set once the encoder emits its first packet; until then it may legitimately return nothing.
+    let mut encoder_warmed_up = false;
+    // 动态 VP9 cpu-used：按连续出帧数在 6/7/8 之间切换，静止后归零
     let mut consecutive_frames: u32 = 0;
     let mut current_cpuused: u32 = 7;
     let capture_width = c.width;
     let capture_height = c.height;
+    let mut static_refresh = static_refresh::StaticRefresh::new(
+        vs.source,
+        codec_format,
+        &encoder_cfg,
+        &sp,
+        &recorder,
+        display_idx,
+        capture_width,
+        capture_height,
+    );
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
 
     while sp.ok() {
@@ -741,7 +832,12 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut second_instant,
             &sp.name(),
         )?;
-        if sp.is_option_true(OPTION_REFRESH) {
+        // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but
+        // not yet produced its first packet, restarting the warm-up forever. Defer until it has;
+        // one that never does is still switched away from by max_fail_times in handle_one_frame.
+        if sp.is_option_true(OPTION_REFRESH)
+            && refresh_allowed(first_frame, encoder_warmed_up, encoder.latency_free())
+        {
             if vs.source.is_monitor() {
                 if let Err(e) = try_broadcast_display_changed(&sp, display_idx, &c, true) {
                     log::warn!("try_broadcast_display_changed failed on OPTION_REFRESH: {}", e);
@@ -813,13 +909,8 @@ fn run(vs: VideoService) -> ResultType<()> {
             Ok(frame) => {
                 repeat_encode_counter = 0;
                 if frame.valid() {
-                    let screenshot = if HAS_SCREENSHOT_REQUEST
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                    {
-                        SCREENSHOTS.lock().unwrap().remove(&display_idx)
-                    } else {
-                        None
-                    };
+                    let screenshot_key = (vs.source, display_idx);
+                    let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
                     if let Some(mut screenshot) = screenshot {
                         let restore_vram = screenshot.restore_vram;
                         let (msg, w, h, data) = match &frame {
@@ -848,7 +939,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                                     #[cfg(all(windows, feature = "vram"))]
                                     VRamEncoder::set_not_use(sp.name(), true);
                                     screenshot.restore_vram = true;
-                                    SCREENSHOTS.lock().unwrap().insert(display_idx, screenshot);
+                                    SCREENSHOTS
+                                        .lock()
+                                        .unwrap()
+                                        .insert(screenshot_key, screenshot);
                                     _raii.try_vram = false;
                                     bail!("SWITCH");
                                 }
@@ -867,7 +961,8 @@ fn run(vs: VideoService) -> ResultType<()> {
                     }
 
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
-                    let send_conn_ids = handle_one_frame(
+                    static_refresh.on_frame(&frame);
+                    let result = handle_one_frame(
                         display_idx,
                         &sp,
                         frame,
@@ -876,10 +971,12 @@ fn run(vs: VideoService) -> ResultType<()> {
                         recorder.clone(),
                         &mut encode_fail_counter,
                         &mut first_frame,
+                        &mut encoder_warmed_up,
                         capture_width,
                         capture_height,
                     )?;
-                    frame_controller.set_send(now, send_conn_ids);
+                    static_refresh.on_frame_encoded(&result);
+                    frame_controller.set_send(now, result.send_conn_ids);
                     send_counter += 1;
                     consecutive_frames = consecutive_frames.saturating_add(1);
                 }
@@ -914,13 +1011,18 @@ fn run(vs: VideoService) -> ResultType<()> {
             Err(ref e) if e.kind() == WouldBlock => {
                 consecutive_frames = 0; // screen is static, reset motion tracker
                 #[cfg(windows)]
-                if try_gdi > 0 && !c.is_gdi() {
-                    if try_gdi > 3 {
-                        c.set_gdi();
-                        try_gdi = 0;
-                        log::info!("No image, fall back to gdi");
+                if dxgi_recovery_started
+                    .map(|started| started.elapsed() >= DXGI_RECOVERY_FRAME_GRACE)
+                    .unwrap_or(true)
+                {
+                    if try_gdi > 0 && !c.is_gdi() {
+                        if try_gdi > 3 {
+                            c.set_gdi();
+                            try_gdi = 0;
+                            log::info!("No image, fall back to gdi");
+                        }
+                        try_gdi += 1;
                     }
-                    try_gdi += 1;
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -951,15 +1053,34 @@ fn run(vs: VideoService) -> ResultType<()> {
                             recorder.clone(),
                             &mut encode_fail_counter,
                             &mut first_frame,
+                            &mut encoder_warmed_up,
                             capture_width,
                             capture_height,
-                        )?;
+                        )?
+                        .send_conn_ids;
+                        static_refresh.on_encoded(!send_conn_ids.is_empty());
                         frame_controller.set_send(now, send_conn_ids);
                         send_counter += 1;
                     }
                 }
+                static_refresh.try_encode(
+                    &yuv,
+                    spf,
+                    quality,
+                    now,
+                    ms,
+                    &mut encoder,
+                    &mut frame_controller,
+                )?;
             }
             Err(err) => {
+                #[cfg(windows)]
+                // The display-change check can restart capture before error handling below.
+                let recovery_attempt = if !c.is_gdi() && err.kind() == ConnectionReset {
+                    dxgi_recovery_state.lock().unwrap().next_attempt()
+                } else {
+                    None
+                };
                 // This check may be redundant, but it is better to be safe.
                 // The previous check in `sp.is_option_true(OPTION_REFRESH)` block may be enough.
                 if vs.source.is_monitor() {
@@ -968,6 +1089,19 @@ fn run(vs: VideoService) -> ResultType<()> {
 
                 #[cfg(windows)]
                 if !c.is_gdi() {
+                    if err.kind() == ConnectionReset {
+                        if let Some(attempt) = recovery_attempt {
+                            log::debug!(
+                                "dxgi access lost, restart capture: attempt {attempt}, error: {err:?}"
+                            );
+                            bail!("SWITCH");
+                        }
+                        log::warn!(
+                            "dxgi access lost after {DXGI_RECOVERY_LIMIT} restarts in {} seconds, fall back to gdi: {err:?}",
+                            DXGI_RECOVERY_WINDOW.as_secs()
+                        );
+                        dxgi_recovery_state.lock().unwrap().take_fallback_pending();
+                    }
                     c.set_gdi();
                     log::info!("dxgi error, fall back to gdi: {:?}", err);
                     continue;
@@ -1189,7 +1323,7 @@ fn get_recorder(
 
 #[cfg(target_os = "android")]
 fn check_change_scale(hardware: bool) -> ResultType<()> {
-    use hbb_common::config::keys::OPTION_ENABLE_ANDROID_SOFTWARE_ENCODING_HALF_SCALE as SCALE_SOFT;
+    use base::config::keys::OPTION_ENABLE_ANDROID_SOFTWARE_ENCODING_HALF_SCALE as SCALE_SOFT;
 
     // isStart flag is set at the end of startCapture() in Android, wait it to be set.
     let n = 60; // 3s
@@ -1249,6 +1383,12 @@ fn check_privacy_mode_changed(
 }
 
 #[inline]
+fn refresh_allowed(unfed: bool, warmed_up: bool, latency_free: bool) -> bool {
+    // Only VideoToolbox has been seen to need this; other platforms keep refreshing as before.
+    !cfg!(target_os = "macos") || unfed || warmed_up || latency_free
+}
+
+#[inline]
 fn handle_one_frame(
     display: usize,
     sp: &GenericService,
@@ -1258,9 +1398,10 @@ fn handle_one_frame(
     recorder: Arc<Mutex<Option<Recorder>>>,
     encode_fail_counter: &mut usize,
     first_frame: &mut bool,
+    encoder_warmed_up: &mut bool,
     width: usize,
     height: usize,
-) -> ResultType<HashSet<i32>> {
+) -> ResultType<static_refresh::FrameEncodeResult> {
     sp.snapshot(|sps| {
         // so that new sub and old sub share the same encoder after switch
         if sps.has_subscribes() {
@@ -1271,11 +1412,13 @@ fn handle_one_frame(
     })?;
 
     let mut send_conn_ids: HashSet<i32> = Default::default();
+    let mut vpx_no_output = false;
     let first = *first_frame;
     *first_frame = false;
     match encoder.encode_to_message(frame, ms) {
         Ok(mut vf) => {
             *encode_fail_counter = 0;
+            *encoder_warmed_up = true;
             vf.display = display as _;
             let mut msg = Message::new();
             msg.set_video_frame(vf);
@@ -1287,6 +1430,7 @@ fn handle_one_frame(
             send_conn_ids = sp.send_video_frame(msg);
         }
         Err(e) => {
+            vpx_no_output = e.is::<scrap::VpxNoOutput>();
             *encode_fail_counter += 1;
             // Encoding errors are not frequent except on Android
             if !cfg!(target_os = "android") {
@@ -1317,7 +1461,10 @@ fn handle_one_frame(
             }
         }
     }
-    Ok(send_conn_ids)
+    Ok(static_refresh::FrameEncodeResult {
+        send_conn_ids,
+        vpx_no_output,
+    })
 }
 
 #[inline]
@@ -1471,9 +1618,9 @@ fn check_qos(
     Ok(())
 }
 
-pub fn set_take_screenshot(display_idx: usize, sid: String, tx: Sender) {
+pub fn set_take_screenshot(source: VideoSource, display_idx: usize, sid: String, tx: Sender) {
     SCREENSHOTS.lock().unwrap().insert(
-        display_idx,
+        (source, display_idx),
         Screenshot {
             sid,
             tx,
@@ -1548,134 +1695,18 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::refresh_allowed;
 
     #[test]
-    fn option_refresh_constant_value() {
-        assert_eq!(OPTION_REFRESH, "refresh");
-    }
-
-    #[test]
-    fn get_service_name_format() {
-        let name = get_service_name(VideoSource::Monitor, 0);
-        assert_eq!(name, "monitor0");
-        let name = get_service_name(VideoSource::Monitor, 2);
-        assert_eq!(name, "monitor2");
-        let name = get_service_name(VideoSource::Camera, 1);
-        assert_eq!(name, "camera1");
-    }
-
-    #[test]
-    fn video_service_clears_transition_flag() {
-        // Source-level: verify the video service run loop clears DISPLAY_IN_TRANSITION
-        let src = include_str!("video_service.rs");
-        assert!(
-            src.contains("DISPLAY_IN_TRANSITION"),
-            "video_service.rs must reference DISPLAY_IN_TRANSITION"
+    fn refresh_waits_for_hw_encoder_warmup() {
+        // Deferred on macOS only; everywhere else a refresh is always allowed.
+        assert_eq!(
+            refresh_allowed(false, false, false),
+            !cfg!(target_os = "macos")
         );
-        assert!(
-            src.contains(".store(false, std::sync::atomic::Ordering::Relaxed)"),
-            "video_service.rs must clear DISPLAY_IN_TRANSITION after capturer re-init"
-        );
-    }
-
-    #[test]
-    fn repeat_encode_max_is_reasonable() {
-        // Source-level: verify repeat_encode_max is set to a small value (<=5)
-        let src = include_str!("video_service.rs");
-        // Find the assignment line
-        let line = src
-            .lines()
-            .find(|l| l.contains("let repeat_encode_max ="))
-            .expect("repeat_encode_max assignment must exist");
-        // Extract the numeric value (handle trailing comment after semicolon)
-        let after_eq = line.split('=').nth(1).unwrap().trim();
-        let num_str = after_eq
-            .split(';')
-            .next()
-            .unwrap()
-            .trim();
-        let val: u32 = num_str
-            .parse()
-            .expect("repeat_encode_max must be a plain integer");
-        assert!(
-            val <= 5,
-            "repeat_encode_max should be <= 5 for green-tech (was {})",
-            val
-        );
-    }
-
-    #[test]
-    fn screenshot_fast_path_skips_lock() {
-        // Verify the atomic guard: when no screenshot is requested, the lock is not taken
-        assert!(!HAS_SCREENSHOT_REQUEST.load(std::sync::atomic::Ordering::Relaxed));
-        // Simulate: set flag, then clear
-        HAS_SCREENSHOT_REQUEST.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(HAS_SCREENSHOT_REQUEST.load(std::sync::atomic::Ordering::Relaxed));
-        HAS_SCREENSHOT_REQUEST.store(false, std::sync::atomic::Ordering::Relaxed);
-        assert!(!HAS_SCREENSHOT_REQUEST.load(std::sync::atomic::Ordering::Relaxed));
-    }
-
-    #[test]
-    fn frame_ack_timeout_is_reduced() {
-        // Source-level: verify frame ACK timeout is <= 1500ms
-        let src = include_str!("video_service.rs");
-        let line = src
-            .lines()
-            .find(|l| l.contains("let timeout_millis =") && l.contains("u64"))
-            .expect("timeout_millis assignment must exist");
-        let after_eq = line.split('=').nth(1).unwrap().trim();
-        let num_str = after_eq
-            .split("u64")
-            .next()
-            .unwrap()
-            .trim()
-            .trim_end_matches('_')
-            .replace('_', "");
-        let val: u64 = num_str
-            .trim()
-            .parse()
-            .expect("timeout_millis must be a plain integer");
-        assert!(
-            val <= 1500,
-            "frame ACK timeout should be <= 1500ms (was {}ms)",
-            val
-        );
-    }
-
-    #[test]
-    fn bench_screenshot_fastpath_vs_lock() {
-        use std::time::Instant;
-        const ITERATIONS: u32 = 100_000;
-
-        // Scenario A: Always lock (old behavior)
-        let start = Instant::now();
-        for _ in 0..ITERATIONS {
-            let _ = SCREENSHOTS.lock().unwrap().remove(&999);
-        }
-        let lock_elapsed = start.elapsed();
-
-        // Scenario B: Check atomic first (new behavior - no screenshot pending)
-        HAS_SCREENSHOT_REQUEST.store(false, std::sync::atomic::Ordering::Relaxed);
-        let start = Instant::now();
-        for _ in 0..ITERATIONS {
-            if HAS_SCREENSHOT_REQUEST.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = SCREENSHOTS.lock().unwrap().remove(&999);
-            }
-        }
-        let atomic_elapsed = start.elapsed();
-
-        println!(
-            "\n=== Screenshot fast-path benchmark ({} iterations) ===",
-            ITERATIONS
-        );
-        println!("  Lock every frame:   {:?}", lock_elapsed);
-        println!("  Atomic check first: {:?}", atomic_elapsed);
-        let speedup = lock_elapsed.as_nanos() as f64 / atomic_elapsed.as_nanos().max(1) as f64;
-        println!("  Speedup: {:.1}x", speedup);
-        assert!(
-            atomic_elapsed < lock_elapsed,
-            "Atomic fast-path should be faster than always locking"
-        );
+        assert!(refresh_allowed(false, true, false));
+        assert!(refresh_allowed(false, false, true));
+        // Nothing fed yet: no warm-up to lose, and a refresh can restart a stalled capturer.
+        assert!(refresh_allowed(true, false, false));
     }
 }

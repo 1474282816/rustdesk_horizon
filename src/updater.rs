@@ -1,4 +1,5 @@
 use crate::{common::do_check_software_update, hbbs_http::create_http_client_with_url};
+use base::config::keys;
 use hbb_common::{anyhow, bail, config, log, ResultType};
 use std::{
     io::Write,
@@ -120,7 +121,7 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
 fn check_update(manually: bool) -> ResultType<()> {
     #[cfg(target_os = "windows")]
     let is_msi = crate::platform::is_msi_installed()?;
-    if !(manually || config::Config::get_bool_option(config::keys::OPTION_ALLOW_AUTO_UPDATE)) {
+    if !(manually || config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE)) {
         return Ok(());
     }
     if do_check_software_update().is_err() {
@@ -230,7 +231,7 @@ fn update_new_version(is_msi: bool, version: &str, file_path: &PathBuf) {
     if let Some(p) = file_path.to_str() {
         if let Some(session_id) = crate::platform::get_current_process_session_id() {
             if is_msi {
-                match crate::platform::update_me_msi(p, true) {
+                match crate::platform::update_me_msi_local(p, true) {
                     Ok(_) => {
                         log::debug!("New version \"{}\" updated.", version);
                     }

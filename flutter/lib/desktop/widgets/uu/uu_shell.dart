@@ -94,8 +94,6 @@ class _UuShellState extends State<UuShell> {
         return Icons.lan_outlined;
       case SettingsTabKey.display:
         return Icons.desktop_windows_outlined;
-      case SettingsTabKey.plugin:
-        return Icons.extension_outlined;
       case SettingsTabKey.account:
         return Icons.person_outline;
       case SettingsTabKey.printer:
@@ -115,8 +113,6 @@ class _UuShellState extends State<UuShell> {
         return uuT('Network', '网络');
       case SettingsTabKey.display:
         return uuT('Display', '显示');
-      case SettingsTabKey.plugin:
-        return uuT('Plugin', '插件');
       case SettingsTabKey.account:
         return uuT('Account', '账户');
       case SettingsTabKey.printer:

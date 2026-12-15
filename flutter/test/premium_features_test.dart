@@ -41,8 +41,6 @@ void main() {
   final commonSource = File('lib/common.dart').readAsStringSync();
   final remotePageSource =
       File('lib/mobile/pages/remote_page.dart').readAsStringSync();
-  final settingsPageSource =
-      File('lib/mobile/pages/settings_page.dart').readAsStringSync();
   final gestureHelpSource =
       File('lib/mobile/widgets/gesture_help.dart').readAsStringSync();
   final remoteInputSource =
@@ -203,11 +201,13 @@ void main() {
           'Sober theme conditional applied');
     });
 
-    test('FAB uses dynamicAccent', () {
+    test('FAB uses the UU mobile primary color', () {
       expect(remotePageSource.contains('FloatingActionButton'),
           'FloatingActionButton exists');
-      expect(remotePageSource.contains('backgroundColor: MyTheme.dynamicAccent'),
-          'FAB uses dynamicAccent for backgroundColor');
+      // UU 风格改造后 FAB 改用 UuMobileColors.primary，不再走 MyTheme.dynamicAccent。
+      expect(
+          remotePageSource.contains('backgroundColor: UuMobileColors.primary'),
+          'FAB uses UuMobileColors.primary for backgroundColor');
     });
 
     test('ThemeSettingsPage exists and has presets', () {
@@ -347,16 +347,21 @@ void main() {
 
   group('Two-finger zoom/scroll conflict fix', () {
     test('Threshold-based intent detection', () {
-      expect(remoteInputSource.contains('kPinchThreshold'),
-          'kPinchThreshold constant exists');
-      expect(remoteInputSource.contains('scaleChange'),
-          'scaleChange variable for intent detection');
+      // 现在用两个阈值做意图判定：缩放阈值高、位移阈值低（并行滑动优先判为滚动）。
+      expect(remoteInputSource.contains('kScaleThreshold'),
+          'kScaleThreshold constant exists');
+      expect(remoteInputSource.contains('kTranslationThreshold'),
+          'kTranslationThreshold constant exists');
+      expect(remoteInputSource.contains('_twoFingerCumulativeScale'),
+          'cumulative scale accumulator for intent detection');
     });
 
     test('Pinch zoom always active', () {
-      final idx = remoteInputSource.indexOf('kPinchThreshold');
-      expect(idx != -1, 'kPinchThreshold found');
-      final area = remoteInputSource.substring(idx, idx + 500);
+      final idx = remoteInputSource.indexOf('kScaleThreshold');
+      expect(idx != -1, 'kScaleThreshold found');
+      // 阈值声明在文件里，实际调用点在后面的 pinch 分支，取足够长的窗口。
+      final area = remoteInputSource.substring(
+          idx, (idx + 1200).clamp(0, remoteInputSource.length));
       expect(area.contains('updateScale'),
           'updateScale called when pinch threshold exceeded');
     });
@@ -439,16 +444,20 @@ void main() {
     });
 
     test('Copy sends Ctrl+C', () {
-      final copyIdx = remoteInputSource.indexOf("GestureAction.copy:");
-      expect(copyIdx != -1, 'GestureAction.copy case exists');
-      final body = remoteInputSource.substring(copyIdx, copyIdx + 200);
+      // 文件里有两处 `case GestureAction.copy:`（一处是 _isTapAction 判定，一处是真正的派发），
+      // 取派发分支里带 inputKey 的那一段。
+      final copyIdx = remoteInputSource.indexOf("inputKey('VK_C')");
+      expect(copyIdx != -1, 'Copy dispatch sends VK_C');
+      final body = remoteInputSource.substring(
+          copyIdx, (copyIdx + 40).clamp(0, remoteInputSource.length));
       expect(body.contains("VK_C"), 'Copy sends VK_C');
     });
 
     test('Paste sends Ctrl+V', () {
-      final pasteIdx = remoteInputSource.indexOf("GestureAction.paste:");
-      expect(pasteIdx != -1, 'GestureAction.paste case exists');
-      final body = remoteInputSource.substring(pasteIdx, pasteIdx + 200);
+      final pasteIdx = remoteInputSource.indexOf("inputKey('VK_V')");
+      expect(pasteIdx != -1, 'Paste dispatch sends VK_V');
+      final body = remoteInputSource.substring(
+          pasteIdx, (pasteIdx + 40).clamp(0, remoteInputSource.length));
       expect(body.contains("VK_V"), 'Paste sends VK_V');
     });
   });

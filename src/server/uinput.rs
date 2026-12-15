@@ -10,6 +10,13 @@ use hbb_common::{
     ResultType,
 };
 
+mod layout;
+pub(crate) mod session;
+
+pub(super) fn prepare_layout(event: &base::message_proto::KeyEvent) {
+    layout::prepare_layout(event);
+}
+
 static IPC_CONN_TIMEOUT: u64 = 1000;
 static IPC_REQUEST_TIMEOUT: u64 = 1000;
 static IPC_POSTFIX_KEYBOARD: &str = "_uinput_keyboard";
@@ -17,18 +24,42 @@ static IPC_POSTFIX_MOUSE: &str = "_uinput_mouse";
 static IPC_POSTFIX_CONTROL: &str = "_uinput_control";
 
 pub mod client {
-    use super::*;
+    use super::{layout::LayoutKey, *};
+    use std::{collections::HashMap, time::Duration};
+
+    const LAYOUT_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(5);
+
+    struct LayoutContext {
+        locks: (bool, bool),
+        // None for ordinary input; otherwise whether the shortcut holds Shift.
+        shortcut_shift: Option<bool>,
+    }
+
+    impl LayoutContext {
+        fn resolve(&self, chr: char) -> ResultType<LayoutKey> {
+            layout::resolve(chr, self.locks, self.shortcut_shift)
+        }
+    }
 
     pub struct UInputKeyboard {
         conn: Connection,
         rt: Runtime,
+        // Ownership is per character. The Linux connection turns character
+        // downs into clicks; overlapping direct-backend holds can release a
+        // generated modifier still needed by another character.
+        layout_keys: HashMap<char, LayoutKey>,
     }
 
     impl UInputKeyboard {
         pub async fn new() -> ResultType<Self> {
             let conn = ipc::connect(IPC_CONN_TIMEOUT, IPC_POSTFIX_KEYBOARD).await?;
             let rt = Runtime::new()?;
-            Ok(Self { conn, rt })
+            layout::prewarm_layout();
+            Ok(Self {
+                conn,
+                rt,
+                layout_keys: HashMap::new(),
+            })
         }
 
         fn reconnect(&mut self) -> ResultType<()> {
@@ -49,6 +80,140 @@ pub mod client {
             }
         }
 
+        fn send_raw_key(&mut self, keycode: u16, down: bool) -> ResultType<()> {
+            let key = Key::Raw(keycode);
+            let event = if down {
+                DataKeyboard::KeyDown(key)
+            } else {
+                DataKeyboard::KeyUp(key)
+            };
+            self.send(Data::Keyboard(event))
+        }
+
+        fn press_layout_key(&mut self, chr: char, mapping: LayoutKey) -> ResultType<()> {
+            if let Some(pressed) = self.layout_keys.get(&chr).cloned() {
+                return self.send_layout_key_down(&pressed);
+            }
+            let mut pressed = LayoutKey {
+                key: mapping.key,
+                modifiers: Vec::new(),
+            };
+            for keycode in mapping.modifiers {
+                let query = Data::Keyboard(DataKeyboard::GetKeyState(Key::Raw(keycode)));
+                if !self.send_get_key_state(query)? {
+                    pressed.modifiers.push(keycode);
+                }
+            }
+            let result = self.send_layout_key_down(&pressed);
+            if let Err(error) = result {
+                if let Err(release_error) = self.release_layout_key(&pressed) {
+                    bail!(
+                        "{}; failed to release uinput modifiers: {}",
+                        error,
+                        release_error
+                    );
+                }
+                return Err(error);
+            }
+            self.layout_keys.insert(chr, pressed);
+            Ok(())
+        }
+
+        fn send_layout_key_down(&mut self, pressed: &LayoutKey) -> ResultType<()> {
+            // Character dispatch can release Shift before a repeated key-down.
+            for keycode in &pressed.modifiers {
+                self.send_raw_key(*keycode, true)?;
+            }
+            self.send(Data::Keyboard(DataKeyboard::KeyDown(pressed.key)))
+        }
+
+        fn release_layout_key(&mut self, pressed: &LayoutKey) -> ResultType<()> {
+            let mut result = self.send(Data::Keyboard(DataKeyboard::KeyUp(pressed.key)));
+            for keycode in pressed.modifiers.iter().rev() {
+                // Attempt every release even if an earlier send failed.
+                result = result.and(self.send_raw_key(*keycode, false));
+            }
+            result
+        }
+
+        fn layout_key_down(&mut self, chr: char) -> ResultType<()> {
+            if let Some(pressed) = self.layout_keys.get(&chr).cloned() {
+                return self.send_layout_key_down(&pressed);
+            }
+            let mapping = if layout::is_available() {
+                self.layout_context()?.resolve(chr)?
+            } else {
+                // Discovery may finish before key-up; retain the legacy key for release.
+                LayoutKey {
+                    key: Key::Layout(chr),
+                    modifiers: Vec::new(),
+                }
+            };
+            self.press_layout_key(chr, mapping)
+        }
+
+        fn layout_key_up(&mut self, chr: char) -> ResultType<()> {
+            if let Some(pressed) = self.layout_keys.remove(&chr) {
+                self.release_layout_key(&pressed)?;
+            }
+            Ok(())
+        }
+
+        fn layout_key_sequence(&mut self, sequence: &str) -> ResultType<()> {
+            if sequence.is_empty() {
+                return Ok(());
+            }
+            let context = self.layout_context()?;
+            // Keep supported text after a mapping failure and report the first error.
+            // Modifier and IPC failures must still stop the sequence immediately.
+            let mut result = Ok(());
+            for chr in sequence.chars() {
+                let mapping = match context.resolve(chr) {
+                    Ok(mapping) => mapping,
+                    Err(error) => {
+                        result = result.and(Err(error));
+                        continue;
+                    }
+                };
+                self.press_layout_key(chr, mapping)?;
+                self.layout_key_up(chr)?;
+            }
+            result
+        }
+
+        fn layout_context(&mut self) -> ResultType<LayoutContext> {
+            let caps_lock =
+                self.send_get_key_state(Data::Keyboard(DataKeyboard::GetKeyState(Key::CapsLock)))?;
+            let num_lock =
+                self.send_get_key_state(Data::Keyboard(DataKeyboard::GetKeyState(Key::NumLock)))?;
+            let shortcut = self
+                .send_get_key_state(Data::Keyboard(DataKeyboard::GetKeyState(Key::Control)))?
+                || self.send_get_key_state(Data::Keyboard(DataKeyboard::GetKeyState(Key::Alt)))?
+                || self.send_get_key_state(Data::Keyboard(DataKeyboard::GetKeyState(Key::Meta)))?;
+            let shortcut_shift = if shortcut {
+                Some(
+                    self.send_get_key_state(Data::Keyboard(DataKeyboard::GetKeyState(Key::Shift)))?,
+                )
+            } else {
+                None
+            };
+            Ok(LayoutContext {
+                locks: (caps_lock, num_lock),
+                shortcut_shift,
+            })
+        }
+
+        fn log_layout_error(result: &ResultType<()>) {
+            if let Err(error) = result {
+                hbb_common::throttled_log!(
+                    LAYOUT_ERROR_LOG_INTERVAL,
+                    error,
+                    "Uinput layout-aware keyboard input failed: {}",
+                    error
+                );
+            }
+        }
+
         fn send_get_key_state(&mut self, data: Data) -> ResultType<bool> {
             if let Err(e) = self.rt.block_on(self.conn.send(&data)) {
                 log::warn!("UInput keyboard send_get_key_state failed ({}), reconnecting...", e);
@@ -63,6 +228,9 @@ pub mod client {
                 Ok(Some(Data::KeyboardResponse(ipc::DataKeyboardResponse::GetKeyState(state)))) => {
                     Ok(state)
                 }
+                Ok(Some(Data::KeyboardResponse(ipc::DataKeyboardResponse::GetKeyStateError(
+                    error,
+                )))) => bail!("Failed to query uinput key state: {}", error),
                 Ok(Some(resp)) => {
                     // FATAL error!!!
                     bail!(
@@ -108,25 +276,39 @@ pub mod client {
         }
 
         fn key_sequence(&mut self, sequence: &str) {
-            // Sequence events are normally handled in the --server process before reaching here.
-            // Forward via IPC as a fallback — input_text_wayland can still handle ASCII chars
-            // via keysym/uinput, though non-ASCII will be skipped (no clipboard in --service).
-            log::debug!(
-                "UInputKeyboard::key_sequence called (len={})",
-                sequence.len()
-            );
-            allow_err!(self.send(Data::Keyboard(DataKeyboard::Sequence(sequence.to_string()))));
+            if !layout::is_available() {
+                Self::log_layout_error(
+                    &self.send(Data::Keyboard(DataKeyboard::Sequence(sequence.to_string()))),
+                );
+                return;
+            }
+            Self::log_layout_error(&self.layout_key_sequence(sequence));
         }
 
         // TODO: handle error???
         fn key_down(&mut self, key: Key) -> enigo::ResultType {
+            if let Key::Layout(chr) = key {
+                let result = self.layout_key_down(chr);
+                Self::log_layout_error(&result);
+                return result.map_err(Into::into);
+            }
             allow_err!(self.send(Data::Keyboard(DataKeyboard::KeyDown(key))));
             Ok(())
         }
         fn key_up(&mut self, key: Key) {
+            if let Key::Layout(chr) = key {
+                Self::log_layout_error(&self.layout_key_up(chr));
+                return;
+            }
             allow_err!(self.send(Data::Keyboard(DataKeyboard::KeyUp(key))));
         }
         fn key_click(&mut self, key: Key) {
+            if let Key::Layout(chr) = key {
+                if layout::is_available() {
+                    Self::log_layout_error(&self.layout_key_sequence(&chr.to_string()));
+                    return;
+                }
+            }
             allow_err!(self.send(Data::Keyboard(DataKeyboard::KeyClick(key))));
         }
     }
@@ -162,7 +344,16 @@ pub mod client {
         }
 
         pub fn send_refresh(&mut self) -> ResultType<()> {
-            self.send(Data::Mouse(DataMouse::Refresh))
+            self.rt
+                .block_on(self.conn.send(&Data::Mouse(DataMouse::Refresh)))?;
+            // Wait for the service to confirm it recreated the device, so a
+            // failed refresh is distinguishable from a good one.
+            match self.rt.block_on(self.conn.next_timeout(IPC_REQUEST_TIMEOUT)) {
+                Ok(Some(Data::Empty)) => Ok(()),
+                Ok(Some(resp)) => bail!("unexpected uinput mouse refresh response: {:?}", &resp),
+                Ok(None) => bail!("uinput mouse refresh failed, connection closed"),
+                Err(e) => bail!("uinput mouse refresh timeout {}, {}", IPC_REQUEST_TIMEOUT, e),
+            }
         }
     }
 
@@ -471,12 +662,21 @@ pub mod client {
 }
 
 pub mod service {
-    use super::*;
+    use super::{
+        session::{Connection, SessionChanges},
+        *,
+    };
     use hbb_common::lazy_static;
+    #[cfg(target_os = "linux")]
+    use parity_tokio_ipc::Connection as RawIpcConnection;
     use scrap::wayland::{
         pipewire::RDP_SESSION_INFO, remote_desktop_portal::OrgFreedesktopPortalRemoteDesktop,
     };
-    use std::{collections::HashMap, sync::Mutex, sync::OnceLock};
+    #[cfg(target_os = "linux")]
+    use std::os::unix::io::AsRawFd;
+    use std::{collections::HashMap, sync::Mutex};
+
+    const RAW_KEY_STATE_ERROR_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
     lazy_static::lazy_static! {
     static ref KEY_MAP: HashMap<enigo::Key, evdev::Key> = HashMap::from(
@@ -668,220 +868,12 @@ pub mod service {
     /// `None` means the system uses US QWERTY or detection failed (fall back to KEY_MAP_LAYOUT).
     static DYNAMIC_LAYOUT_MAP: OnceLock<Option<HashMap<char, (evdev::Key, bool)>>> = OnceLock::new();
 
-    /// Convert an XKB keysym name to an ASCII char.
-    /// Returns None for dead keys, non-ASCII symbols, or unknown keysyms.
-    fn xkb_sym_to_char(sym: &str) -> Option<char> {
-        // Single ASCII character keysyms (e.g., "a", "A", "1")
-        if sym.len() == 1 {
-            let ch = sym.chars().next()?;
-            if ch.is_ascii() {
-                return Some(ch);
-            }
-        }
-        // Named keysyms → ASCII char
-        match sym {
-            "space" => Some(' '),
-            "exclam" => Some('!'),
-            "at" => Some('@'),
-            "numbersign" => Some('#'),
-            "dollar" => Some('$'),
-            "percent" => Some('%'),
-            "asciicircum" => Some('^'),
-            "ampersand" => Some('&'),
-            "asterisk" => Some('*'),
-            "parenleft" => Some('('),
-            "parenright" => Some(')'),
-            "minus" => Some('-'),
-            "underscore" => Some('_'),
-            "equal" => Some('='),
-            "plus" => Some('+'),
-            "bracketleft" => Some('['),
-            "bracketright" => Some(']'),
-            "braceleft" => Some('{'),
-            "braceright" => Some('}'),
-            "backslash" => Some('\\'),
-            "bar" => Some('|'),
-            "semicolon" => Some(';'),
-            "colon" => Some(':'),
-            "apostrophe" => Some('\''),
-            "quotedbl" => Some('"'),
-            "grave" => Some('`'),
-            "asciitilde" => Some('~'),
-            "comma" => Some(','),
-            "period" => Some('.'),
-            "slash" => Some('/'),
-            "less" => Some('<'),
-            "greater" => Some('>'),
-            "question" => Some('?'),
-            _ => None, // dead keys, accented chars, etc. — skip
-        }
-    }
-
-    /// Sync the XWayland keyboard layout with the system layout.
-    /// This prevents mismatches that can occur when other software
-    /// (e.g., Docker Desktop) resets the XWayland keymap.
-    pub fn sync_xwayland_layout() {
-        let localectl = match std::process::Command::new("localectl")
-            .arg("status")
-            .output()
-        {
-            Ok(o) => o,
-            Err(e) => {
-                log::warn!("Failed to run localectl: {}", e);
-                return;
-            }
-        };
-        let out = String::from_utf8_lossy(&localectl.stdout);
-        let mut layout = String::new();
-        let mut variant = String::new();
-        for line in out.lines() {
-            let line = line.trim();
-            if line.starts_with("X11 Layout:") {
-                layout = line.split(':').nth(1).unwrap_or("").trim().to_string();
-            } else if line.starts_with("X11 Variant:") {
-                variant = line.split(':').nth(1).unwrap_or("").trim().to_string();
-            }
-        }
-        if layout.is_empty() {
-            return;
-        }
-        let mut args = vec!["-layout".to_string(), layout.clone()];
-        if !variant.is_empty() {
-            args.push("-variant".to_string());
-            args.push(variant.clone());
-        }
-        match std::process::Command::new("setxkbmap").args(&args).output() {
-            Ok(_) => log::info!(
-                "Synced XWayland layout to {} {}",
-                layout,
-                variant
-            ),
-            Err(e) => log::warn!("Failed to run setxkbmap: {}", e),
-        }
-    }
-
-    /// Build a dynamic char→(evdev::Key, is_shift) map by parsing the system's
-    /// XKB keymap via `xkbcomp`. This correctly handles non-US layouts (AZERTY,
-    /// QWERTZ, etc.) where the character positions differ from QWERTY.
-    fn build_dynamic_layout_map() -> Option<HashMap<char, (evdev::Key, bool)>> {
-        // XKB key name → evdev keycode mapping (standard for evdev-based systems)
-        let xkb_to_evdev: &[(&str, u16)] = &[
-            // Grave / tilde
-            ("TLDE", 41),
-            // Number row
-            ("AE01", 2), ("AE02", 3), ("AE03", 4), ("AE04", 5), ("AE05", 6),
-            ("AE06", 7), ("AE07", 8), ("AE08", 9), ("AE09", 10), ("AE10", 11),
-            ("AE11", 12), ("AE12", 13),
-            // Top alpha row (QWERTY: Q W E R T Y U I O P [ ])
-            ("AD01", 16), ("AD02", 17), ("AD03", 18), ("AD04", 19), ("AD05", 20),
-            ("AD06", 21), ("AD07", 22), ("AD08", 23), ("AD09", 24), ("AD10", 25),
-            ("AD11", 26), ("AD12", 27),
-            // Home alpha row (QWERTY: A S D F G H J K L ; ')
-            ("AC01", 30), ("AC02", 31), ("AC03", 32), ("AC04", 33), ("AC05", 34),
-            ("AC06", 35), ("AC07", 36), ("AC08", 37), ("AC09", 38), ("AC10", 39),
-            ("AC11", 40),
-            // Bottom alpha row (QWERTY: Z X C V B N M , . /)
-            ("AB01", 44), ("AB02", 45), ("AB03", 46), ("AB04", 47), ("AB05", 48),
-            ("AB06", 49), ("AB07", 50), ("AB08", 51), ("AB09", 52), ("AB10", 53),
-            // Extra keys
-            ("BKSL", 43), ("LSGT", 86),
-        ];
-        let xkb_map: HashMap<&str, u16> = xkb_to_evdev.iter().copied().collect();
-
-        // Check system layout
-        let localectl = std::process::Command::new("localectl")
-            .arg("status")
-            .output()
-            .ok()?;
-        let out = String::from_utf8_lossy(&localectl.stdout);
-        let mut layout = String::new();
-        for line in out.lines() {
-            let line = line.trim();
-            if line.starts_with("X11 Layout:") {
-                layout = line.split(':').nth(1).unwrap_or("").trim().to_string();
-            }
-        }
-
-        if layout.is_empty() || layout == "us" {
-            log::info!("System layout is US QWERTY, using static KEY_MAP_LAYOUT");
-            return None;
-        }
-
-        log::info!("Non-US layout detected ({}), building dynamic keymap", layout);
-
-        // Get the compiled keymap from xkbcomp
-        let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("xkbcomp {} - 2>/dev/null", display))
-            .output()
-            .ok()?;
-        let xkb_text = String::from_utf8_lossy(&output.stdout);
-
-        if xkb_text.is_empty() {
-            log::warn!("xkbcomp returned empty output, falling back to static map");
-            return None;
-        }
-
-        let mut result: HashMap<char, (evdev::Key, bool)> = HashMap::new();
-
-        // Parse each key block:
-        //   key <NAME> { ... symbols[Group1]= [ sym0, Sym1, sym2, sym3 ] ... };
-        // sym0 = unshifted, sym1 = shifted
-        for (key_name, evdev_code) in xkb_to_evdev {
-            let pattern = format!("key <{}>", key_name);
-            if let Some(start) = xkb_text.find(&pattern) {
-                let block = &xkb_text[start..];
-                if let Some(end) = block.find("};") {
-                    let block = &block[..end];
-                    if let Some(sym_start) = block.find("symbols[Group1]= [") {
-                        let after = &block[sym_start + "symbols[Group1]= [".len()..];
-                        if let Some(sym_end) = after.find(']') {
-                            let syms: Vec<&str> = after[..sym_end]
-                                .split(',')
-                                .map(|s| s.trim())
-                                .collect();
-
-                            let evdev_key = evdev::Key::new(*evdev_code);
-
-                            // Level 0: unshifted
-                            if let Some(sym0) = syms.get(0) {
-                                if let Some(ch) = xkb_sym_to_char(sym0) {
-                                    result.entry(ch).or_insert((evdev_key, false));
-                                }
-                            }
-                            // Level 1: shifted
-                            if let Some(sym1) = syms.get(1) {
-                                if let Some(ch) = xkb_sym_to_char(sym1) {
-                                    result.entry(ch).or_insert((evdev_key, true));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if result.is_empty() {
-            log::warn!("Dynamic layout map is empty, falling back to static map");
-            return None;
-        }
-
-        log::info!("Built dynamic layout map with {} entries", result.len());
-        Some(result)
-    }
-
-    /// Get or build the dynamic layout map. Returns None if US QWERTY or on failure.
-    fn get_dynamic_layout_map() -> &'static Option<HashMap<char, (evdev::Key, bool)>> {
-        DYNAMIC_LAYOUT_MAP.get_or_init(|| build_dynamic_layout_map())
-    }
-
     /// Input text on Wayland using layout-independent methods.
     /// ASCII chars (0x20-0x7E): Portal keysym or uinput fallback
     /// Non-ASCII chars: skipped — this runs in the --service (root) process where clipboard
     /// operations are unreliable (typically no user session environment).
     /// Non-ASCII input is normally handled by the --server process via input_text_via_clipboard_server.
-    fn input_text_wayland(text: &str, keyboard: &mut VirtualDevice) {
+    fn input_text_wayland(text: &str, keyboard: &mut VirtualDevice, stream: &Connection) {
         let portal_info = {
             let session_info = RDP_SESSION_INFO.lock().unwrap();
             session_info
@@ -889,7 +881,7 @@ pub mod service {
                 .map(|info| (info.conn.clone(), info.session.clone()))
         };
 
-        for c in text.chars() {
+        for c in text.chars().take_while(|_| stream.is_current()) {
             let keysym = char_to_keysym(c);
             if can_input_via_keysym(c, keysym) {
                 // Try Portal first — down+up on the same channel
@@ -1025,7 +1017,7 @@ pub mod service {
         }
     }
 
-    pub fn create_uinput_keyboard() -> ResultType<VirtualDevice> {
+    fn create_uinput_keyboard() -> ResultType<VirtualDevice> {
         // TODO: ensure keys here
         let mut keys = AttributeSet::<evdev::Key>::new();
         for i in evdev::Key::KEY_ESC.code()..(evdev::Key::BTN_TRIGGER_HAPPY40.code() + 1) {
@@ -1098,12 +1090,15 @@ pub mod service {
                 // Fallback: input_text_wayland handles ASCII via keysym/uinput;
                 // non-ASCII will be skipped (no clipboard access in --service process).
                 if !seq.is_empty() {
-                    input_text_wayland(seq, keyboard);
+                    input_text_wayland(seq, keyboard, stream);
                 }
             }
             DataKeyboard::KeyDown(enigo::Key::Raw(code)) => {
                 if *code < 8 {
-                    log::error!("Invalid Raw keycode {} (must be >= 8 due to XKB offset), skipping", code);
+                    log::error!(
+                        "Invalid Raw keycode {} (must be >= 8 due to XKB offset), skipping",
+                        code
+                    );
                 } else {
                     let down_event = InputEvent::new(EventType::KEY, *code - 8, 1);
                     allow_err!(keyboard.emit(&[down_event]));
@@ -1111,7 +1106,10 @@ pub mod service {
             }
             DataKeyboard::KeyUp(enigo::Key::Raw(code)) => {
                 if *code < 8 {
-                    log::error!("Invalid Raw keycode {} (must be >= 8 due to XKB offset), skipping", code);
+                    log::error!(
+                        "Invalid Raw keycode {} (must be >= 8 due to XKB offset), skipping",
+                        code
+                    );
                 } else {
                     let up_event = InputEvent::new(EventType::KEY, *code - 8, 0);
                     allow_err!(keyboard.emit(&[up_event]));
@@ -1139,7 +1137,7 @@ pub mod service {
             }
             DataKeyboard::KeyClick(key) => {
                 if let Key::Layout(chr) = key {
-                    input_text_wayland(&chr.to_string(), keyboard);
+                    input_text_wayland(&chr.to_string(), keyboard, stream);
                 } else {
                     if let Ok((k, _is_shift)) = map_key(key) {
                         let down_event = InputEvent::new(EventType::KEY, k.code(), 1);
@@ -1168,6 +1166,9 @@ pub mod service {
                 } else {
                     match keyboard.get_key_state() {
                         Ok(keys) => match key {
+                            enigo::Key::Raw(code) if *code >= layout::XKB_KEYCODE_OFFSET => {
+                                keys.contains(evdev::Key::new(*code - layout::XKB_KEYCODE_OFFSET))
+                            }
                             enigo::Key::Shift => {
                                 keys.contains(evdev::Key::KEY_LEFTSHIFT)
                                     || keys.contains(evdev::Key::KEY_RIGHTSHIFT)
@@ -1186,6 +1187,23 @@ pub mod service {
                             }
                             _ => false,
                         },
+                        Err(error) if matches!(key, enigo::Key::Raw(_)) => {
+                            hbb_common::throttled_log!(
+                                RAW_KEY_STATE_ERROR_LOG_INTERVAL,
+                                error,
+                                "Failed to query uinput layout modifier state: {}",
+                                error
+                            );
+                            // Unknown modifier state must not be treated as released.
+                            ipc_send_data(
+                                stream,
+                                &Data::KeyboardResponse(
+                                    ipc::DataKeyboardResponse::GetKeyStateError(error.to_string()),
+                                ),
+                            )
+                            .await;
+                            return;
+                        }
                         Err(_e) => {
                             // log::debug!("Failed to get key state: {}", &_e);
                             false
@@ -1201,7 +1219,7 @@ pub mod service {
         }
     }
 
-    fn handle_mouse(mouse: &mut mouce::UInputMouseManager, data: &DataMouse) {
+    fn handle_mouse(mouse: &mut mouce::UInputMouseManager, data: &DataMouse, session: &Connection) {
         log::trace!("handle_mouse {:?}", &data);
         match data {
             DataMouse::MoveTo(x, y) => {
@@ -1243,8 +1261,16 @@ pub mod service {
                 };
                 allow_err!(mouse.click_button(&btn))
             }
-            DataMouse::ScrollX(_length) => {
-                // TODO: not supported for now
+            DataMouse::ScrollX(length) => {
+                let scroll = if *length < 0 {
+                    mouce::ScrollDirection::Left
+                } else {
+                    mouce::ScrollDirection::Right
+                };
+
+                for _ in (0..length.unsigned_abs()).take_while(|_| session.is_current()) {
+                    allow_err!(mouse.scroll_wheel(&scroll))
+                }
             }
             DataMouse::ScrollY(length) => {
                 let mut length = *length;
@@ -1259,7 +1285,7 @@ pub mod service {
                     length = -length;
                 }
 
-                for _ in 0..length {
+                for _ in (0..length).take_while(|_| session.is_current()) {
                     allow_err!(mouse.scroll_wheel(&scroll))
                 }
             }
@@ -1269,9 +1295,9 @@ pub mod service {
         }
     }
 
-    fn spawn_keyboard_handler(mut stream: Connection) {
+    fn spawn_keyboard_handler(stream: Connection) {
         log::debug!("spawn_keyboard_handler: new keyboard handler connection");
-        tokio::spawn(async move {
+        stream.spawn(|mut stream| async move {
             let mut keyboard = match create_uinput_keyboard() {
                 Ok(keyboard) => {
                     log::debug!("UInput keyboard device created successfully");
@@ -1308,14 +1334,14 @@ pub mod service {
         });
     }
 
-    fn spawn_mouse_handler(mut stream: ipc::Connection) {
+    fn spawn_mouse_handler(stream: Connection) {
         let resolution = RESOLUTION.lock().unwrap();
         if resolution.0 .0 == resolution.0 .1 || resolution.1 .0 == resolution.1 .1 {
             return;
         }
         let rng_x = resolution.0.clone();
         let rng_y = resolution.1.clone();
-        tokio::spawn(async move {
+        stream.spawn(|mut stream| async move {
             log::info!(
                 "Create uinput mouce with rng_x: ({}, {}), rng_y: ({}, {})",
                 rng_x.0,
@@ -1342,9 +1368,10 @@ pub mod service {
                                 match data {
                                     Data::Mouse(data) => {
                                         if let DataMouse::Refresh = data {
-                                            let resolution = RESOLUTION.lock().unwrap();
-                                            let rng_x = resolution.0.clone();
-                                            let rng_y = resolution.1.clone();
+                                            let (rng_x, rng_y) = {
+                                                let resolution = RESOLUTION.lock().unwrap();
+                                                (resolution.0.clone(), resolution.1.clone())
+                                            };
                                             log::info!(
                                                 "Refresh uinput mouce with rng_x: ({}, {}), rng_y: ({}, {})",
                                                 rng_x.0,
@@ -1352,15 +1379,23 @@ pub mod service {
                                                 rng_y.0,
                                                 rng_y.1
                                             );
-                                            mouse = match mouce::UInputMouseManager::new(rng_x, rng_y) {
-                                                Ok(mouse) => mouse,
+                                            match mouce::UInputMouseManager::new(rng_x, rng_y) {
+                                                Ok(m) => {
+                                                    mouse = m;
+                                                    // Ack: device adopted the new range.
+                                                    allow_err!(stream.send(&Data::Empty).await);
+                                                }
                                                 Err(e) => {
-                                                    log::error!("Failed to create mouse, {}", e);
-                                                    return;
+                                                    // Keep the current device; withhold the ack
+                                                    // so the client times out and retries.
+                                                    log::error!(
+                                                        "Failed to recreate uinput mouse, keeping current: {}",
+                                                        e
+                                                    );
                                                 }
                                             }
                                         } else {
-                                            handle_mouse(&mut mouse, &data);
+                                            handle_mouse(&mut mouse, &data, &stream);
                                         }
                                     }
                                     _ => {
@@ -1375,8 +1410,8 @@ pub mod service {
         });
     }
 
-    fn spawn_controller_handler(mut stream: ipc::Connection) {
-        tokio::spawn(async move {
+    fn spawn_controller_handler(stream: Connection) {
+        stream.spawn(|mut stream| async move {
             loop {
                 tokio::select! {
                     res = stream.next() => {
@@ -1410,15 +1445,54 @@ pub mod service {
         });
     }
 
+    #[cfg(target_os = "linux")]
+    fn authorize_uinput_peer(postfix: &str, stream: &RawIpcConnection) -> bool {
+        if !hbb_common::config::is_service_ipc_postfix(postfix) {
+            return true;
+        }
+        let peer_uid = ipc::peer_uid_from_fd(stream.as_raw_fd());
+        let active_uid = crate::platform::linux::get_active_userid_fresh()
+            .trim()
+            .parse::<u32>()
+            .ok();
+        let authorized =
+            peer_uid.is_some_and(|uid| ipc::is_allowed_service_peer_uid(uid, active_uid));
+        if !authorized {
+            crate::ipc::log_rejected_uinput_connection(postfix, peer_uid, active_uid);
+            return false;
+        }
+        if let Err(err) =
+            ipc::ensure_peer_executable_matches_current_by_fd(stream.as_raw_fd(), postfix)
+        {
+            log::warn!(
+                "Rejected connection on protected uinput ipc channel due to executable mismatch: postfix={}, err={}",
+                postfix,
+                err
+            );
+            return false;
+        }
+        true
+    }
+
     /// Start uinput service.
-    async fn start_service<F: FnOnce(ipc::Connection) + Copy>(postfix: &str, handler: F) {
+    async fn start_service(postfix: &str, mut changes: SessionChanges, handler: fn(Connection)) {
         match new_listener(postfix).await {
             Ok(mut incoming) => {
                 while let Some(result) = incoming.next().await {
                     match result {
                         Ok(stream) => {
+                            // Capture the current version before checking the peer. A switch during
+                            // admission must invalidate this connection along with the older ones.
+                            let Some(admitted) = session::admission(&mut changes) else {
+                                // Closing the socket lets --server finish startup while logind is unavailable.
+                                continue;
+                            };
+                            #[cfg(target_os = "linux")]
+                            if !authorize_uinput_peer(postfix, &stream) {
+                                continue;
+                            }
                             log::debug!("Got new connection of uinput ipc {}", postfix);
-                            handler(Connection::new(stream));
+                            handler(Connection::new(stream, admitted));
                         }
                         Err(err) => {
                             log::error!("Couldn't get uinput mouse client: {:?}", err);
@@ -1434,23 +1508,23 @@ pub mod service {
 
     /// Start uinput keyboard service.
     #[tokio::main(flavor = "current_thread")]
-    pub async fn start_service_keyboard() {
+    pub(crate) async fn start_service_keyboard(changes: SessionChanges) {
         log::info!("start uinput keyboard service");
-        start_service(IPC_POSTFIX_KEYBOARD, spawn_keyboard_handler).await;
+        start_service(IPC_POSTFIX_KEYBOARD, changes, spawn_keyboard_handler).await;
     }
 
     /// Start uinput mouse service.
     #[tokio::main(flavor = "current_thread")]
-    pub async fn start_service_mouse() {
+    pub(crate) async fn start_service_mouse(changes: SessionChanges) {
         log::info!("start uinput mouse service");
-        start_service(IPC_POSTFIX_MOUSE, spawn_mouse_handler).await;
+        start_service(IPC_POSTFIX_MOUSE, changes, spawn_mouse_handler).await;
     }
 
     /// Start uinput mouse service.
     #[tokio::main(flavor = "current_thread")]
-    pub async fn start_service_control() {
+    pub(crate) async fn start_service_control(changes: SessionChanges) {
         log::info!("start uinput control service");
-        start_service(IPC_POSTFIX_CONTROL, spawn_controller_handler).await;
+        start_service(IPC_POSTFIX_CONTROL, changes, spawn_controller_handler).await;
     }
 
     pub fn stop_service_keyboard() {
@@ -1461,6 +1535,70 @@ pub mod service {
     }
     pub fn stop_service_control() {
         log::info!("stop uinput control service");
+    }
+
+    #[cfg(test)]
+    mod session_tests {
+        use super::*;
+        use hbb_common::tokio::{
+            sync::watch,
+            time::{timeout, Duration},
+        };
+        use parity_tokio_ipc::{Connection as Socket, Endpoint};
+
+        async fn connection_pair() -> (Socket, ipc::Connection) {
+            let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            let mut incoming = Endpoint::new(path.to_string_lossy().into_owned())
+                .incoming()
+                .unwrap();
+            let (client, server) = tokio::join!(Endpoint::connect(&path), incoming.next());
+            std::fs::remove_file(path).unwrap();
+            (
+                server.unwrap().unwrap(),
+                ipc::Connection::new(client.unwrap()),
+            )
+        }
+
+        #[tokio::test]
+        async fn active_session_change_closes_idle_uinput_control() {
+            let (seat, mut changes) = watch::channel(session::Seat::Unavailable);
+            assert!(session::admission(&mut changes).is_none());
+            seat.send_replace(session::Seat::Seat0("7".into()));
+            let (server, mut client) = connection_pair().await;
+            let admitted = session::admission(&mut changes).unwrap();
+            spawn_controller_handler(Connection::new(server, admitted));
+            let request = Data::Control(ipc::DataControl::Resolution {
+                minx: 0,
+                maxx: 1,
+                miny: 0,
+                maxy: 1,
+            });
+            client.send(&request).await.unwrap();
+            assert!(matches!(client.next().await.unwrap(), Some(Data::Empty)));
+
+            seat.send_replace(session::Seat::Changing);
+            assert!(session::admission(&mut changes).is_none());
+            let closed = timeout(Duration::from_secs(2), client.next())
+                .await
+                .expect("the idle control connection must close on a seat change");
+            assert!(closed.is_err());
+        }
+
+        #[tokio::test]
+        async fn returning_to_the_same_session_only_allows_a_new_connection() {
+            let (seat, mut changes) = watch::channel(session::Seat::Seat0("7".into()));
+            let (server, mut client) = connection_pair().await;
+            let mut old = Connection::new(server, session::admission(&mut changes).unwrap());
+            client.send(&Data::Empty).await.unwrap();
+            seat.send_replace(session::Seat::Changing);
+            seat.send_replace(session::Seat::Seat0("7".into()));
+            assert!(old.next().await.is_err());
+
+            let (server, mut client) = connection_pair().await;
+            let mut new = Connection::new(server, session::admission(&mut changes).unwrap());
+            client.send(&Data::Empty).await.unwrap();
+            assert!(matches!(new.next().await.unwrap(), Some(Data::Empty)));
+        }
     }
 }
 
@@ -1516,8 +1654,14 @@ pub(crate) mod mouce {
     pub(super) const LED_CAPSL: c_int = 0x01;
     pub(super) const LED_SCROLLL: c_int = 0x02;
     const SYN_REPORT: c_int = 0x00;
-    pub(super) const EV_SYN: c_int = 0x00;
-    pub(super) const BUS_USB: c_ushort = 0x03;
+    const EV_SYN: c_int = 0x00;
+    // libinput's evdev_tag_external_mouse() tags any BUS_USB/BUS_BLUETOOTH
+    // pointer as an external mouse, which makes desktop environments'
+    // "disable touchpad when an external mouse is present" setting suspend
+    // the real touchpad whenever this virtual device is created, even
+    // though nothing is physically plugged in. BUS_VIRTUAL correctly
+    // identifies this as the software-only device it is.
+    const BUS_VIRTUAL: c_ushort = 0x06;
 
     /// uinput types
     #[repr(C)]
@@ -1656,7 +1800,7 @@ pub(crate) mod mouce {
 
             let mut usetup = UInputSetup {
                 id: InputId {
-                    bustype: BUS_USB,
+                    bustype: BUS_VIRTUAL,
                     // Random vendor and product
                     vendor: 0x2222,
                     product: 0x3333,
@@ -1719,7 +1863,7 @@ pub(crate) mod mouce {
             Ok(())
         }
 
-        /// Syncronize the device
+        /// Synchronize the device
         fn syncronize(&self) -> Result<()> {
             self.emit(EV_SYN, SYN_REPORT, 0)?;
             // Give uinput some time to update the mouse location,
@@ -1741,8 +1885,8 @@ pub(crate) mod mouce {
             // behavior is the same on other projects that make use of
             // uinput. e.g. `ydotool`. When you try to move your mouse,
             // it will move 2x further pixels
-            self.emit(EV_REL, REL_X as c_int, (x as f32 / 2.).ceil() as c_int)?;
-            self.emit(EV_REL, REL_Y as c_int, (y as f32 / 2.).ceil() as c_int)?;
+            self.emit(EV_REL, REL_X as c_int, half_away_from_zero(x) as c_int)?;
+            self.emit(EV_REL, REL_Y as c_int, half_away_from_zero(y) as c_int)?;
             self.syncronize()
         }
 
@@ -1804,12 +1948,49 @@ pub(crate) mod mouce {
         }
     }
 
+    // `ceil(v / 2)` turned -1 into 0 but kept +1 as 1, so single-unit moves left or
+    // up were dropped while right or down were not and the pointer drifted toward
+    // the bottom-right. Rounding half away from zero keeps positive values as before
+    // and mirrors them for negative ones.
+    fn half_away_from_zero(v: i32) -> i32 {
+        let half = ((v.unsigned_abs() + 1) / 2) as i32;
+        if v < 0 {
+            -half
+        } else {
+            half
+        }
+    }
+
     impl Drop for UInputMouseManager {
         fn drop(&mut self) {
             let fd = self.uinput_file.as_raw_fd();
             unsafe {
                 // Destroy the device, the file is closed automatically by the File module
                 ioctl(fd, UI_DEV_DESTROY as c_ulong);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::half_away_from_zero;
+
+        #[test]
+        fn relative_moves_are_symmetric() {
+            for v in [1, 2, 3, 7, 100] {
+                assert_eq!(half_away_from_zero(-v), -half_away_from_zero(v), "v = {v}");
+            }
+            assert_eq!(half_away_from_zero(-1), -1);
+        }
+
+        #[test]
+        fn positive_moves_are_unchanged() {
+            for v in [0, 1, 2, 3, 7, 100] {
+                assert_eq!(
+                    half_away_from_zero(v),
+                    (v as f32 / 2.).ceil() as i32,
+                    "v = {v}"
+                );
             }
         }
     }
