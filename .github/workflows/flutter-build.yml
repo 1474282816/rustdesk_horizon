@@ -309,7 +309,8 @@ jobs:
         uses: actions/download-artifact@v4
         if: ${{ inputs.upload-artifact }}
         with:
-          name: topmostwindow-artifacts
+          # 产物名带架构后缀（third-party workflow 里是 topmostwindow-artifacts-${platform}）
+          name: ${{ matrix.job.arch == 'aarch64' && 'topmostwindow-artifacts-ARM64' || 'topmostwindow-artifacts-x64' }}
           path: "./fulldesk"
 
       - name: Upload unsigned
@@ -1712,7 +1713,10 @@ jobs:
             pushd /workspace
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
-            python3 ./build.py --flutter --skip-cargo
+            # fork 的 build.py 默认开 drm 并断言包里必须有 libdrmtap.so，但 1.5.5 的 CI
+            # 不构建 libdrmtap（它只在 fork 自己的 deb 配方里）。drm 只是可选的 KMS 采集
+            # 后端，超屏走的是虚拟显示器 + PipeWire/X11 路径，这里显式关掉。
+            python3 ./build.py --flutter --skip-cargo --no-drm
             for name in rustdesk*??.deb; do
               mv "$name" "fulldesk-${{ env.VERSION }}-${{ matrix.job.arch }}.deb"
             done
