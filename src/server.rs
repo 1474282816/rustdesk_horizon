@@ -619,6 +619,13 @@ impl Drop for Server {
         }
         #[cfg(target_os = "linux")]
         wayland::clear();
+        // 优雅关闭所有 EVDI 虚拟显示器，避免 KScreen 在 DRM 拓扑突变时段错误。
+        #[cfg(target_os = "linux")]
+        {
+            if let Err(e) = crate::virtual_display_manager::linux_evdi::reset_all() {
+                log::warn!("EVDI: cleanup in Server::drop failed: {}", e);
+            }
+        }
     }
 }
 

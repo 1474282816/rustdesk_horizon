@@ -1277,6 +1277,96 @@ async fn fetch_fastest_update_source(
     Err(last_err.unwrap_or_else(|| anyhow!("no update source reachable")))
 }
 
+/// 从 GitHub release tag URL 里取出 release id（例如 `v1.5.5`）。
+///
+/// 只认 `https://github.com/<owner>/<repo>/releases/tag/<id>` 这一种形式：
+/// 校验 scheme 必须是 https、host 必须是 github.com、不带端口/凭据/query/fragment，
+/// 路径段必须正好是 5 段（末尾多一个 `/` 也接受）。update_metadata 用这个
+/// 来确认拿到的更新地址确实指向本仓库的 release，避免被中间人换成别的包。
+pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String> {
+    let url = url::Url::parse(update_url)?;
+    if url.scheme() != "https" || url.host_str() != Some("github.com") {
+        bail!(
+            "Update URL is not a GitHub HTTPS release URL: {}",
+            update_url
+        );
+    }
+    if url_has_explicit_port(update_url)
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        bail!(
+            "Update URL must not contain credentials or an explicit port: {}",
+            update_url
+        );
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        bail!(
+            "Update URL must not contain query or fragment: {}",
+            update_url
+        );
+    }
+
+    let Some(segments) = url.path_segments() else {
+        bail!("Update URL has no path: {}", update_url);
+    };
+    let segments = segments.collect::<Vec<_>>();
+    let release_id = match segments.as_slice() {
+        ["rustdesk", "rustdesk", "releases", "tag", release_id] => *release_id,
+        ["rustdesk", "rustdesk", "releases", "tag", release_id, ""] => *release_id,
+        _ => bail!(
+            "Update URL is not a RustDesk release tag URL: {}",
+            update_url
+        ),
+    };
+    if release_id.is_empty()
+        || release_id == "."
+        || release_id == ".."
+        || release_id.contains([' ', '/', '\\', '?', '#'])
+        || release_id.contains('%')
+    {
+        bail!("Update URL has no release id: {}", update_url);
+    }
+    Ok(release_id.to_owned())
+}
+
+/// 手写解析 URL 里的显式端口：`url::Url` 会把 `:443` 归一化掉，
+/// 光看 `url.port()` 判断不出来，得回到原始字符串上查。
+pub(crate) fn url_has_explicit_port(raw_url: &str) -> bool {
+    let Some((_, rest)) = raw_url.split_once("://") else {
+        return false;
+    };
+    let authority = rest
+        .split(|c| matches!(c, '/' | '?' | '#'))
+        .next()
+        .unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    host_port.rsplit_once(':').is_some()
+}
+
+/// release id（`v1.4.6`）转展示用版本号（`1.4.6`）。
+///
+/// 只接受 `x.y.z` 三段纯数字，且每段能塞进 u16 —— 上游用来挡住
+/// `v1.4.6-rc1`、`nightly` 这类非稳定版本，避免把 nightly 当成正式版提示。
+pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<String> {
+    let display_version = release_id.strip_prefix('v').unwrap_or(release_id);
+    let segments = display_version.split('.').collect::<Vec<_>>();
+    if segments.len() != 3
+        || segments.iter().any(|segment| {
+            segment.is_empty()
+                || !segment.chars().all(|c| c.is_ascii_digit())
+                || segment.parse::<u16>().is_err()
+        })
+    {
+        bail!("Release id is not a stable display version: {}", release_id);
+    }
+    if hbb_common::get_version_number(display_version) <= 0 {
+        bail!("Release id has invalid display version: {}", release_id);
+    }
+    Ok(display_version.to_owned())
+}
+
 /// 检查更新。
 ///
 /// `manual = true` 表示用户手动点的按钮，无论结果如何都要回传事件

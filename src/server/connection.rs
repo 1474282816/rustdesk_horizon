@@ -71,7 +71,7 @@ use system_shutdown;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use crate::virtual_display_manager;
 pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
@@ -3086,6 +3086,12 @@ impl Connection<'_> {
     }
 
     async fn on_message(&mut self, msg: Message) -> bool {
+        // 处理"控制端迟迟不发 #vd_res"的超时：桌面端客户端不会主动上报分辨率，
+        // 等到超时就用默认分辨率把虚拟屏建起来，否则用户点了开关一直没反应。
+        // 懒检查 —— 挂在每条入站消息上，不额外起定时器。
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.check_pending_vd_timeout().await;
+
         if let Some(message::Union::Misc(misc)) = &msg.union {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {
@@ -4130,9 +4136,48 @@ impl Connection<'_> {
                         }
                     }
                     Some(misc::Union::ChatMessage(c)) => {
-                        self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
-                        self.chat_unanswered = true;
-                        self.update_auto_disconnect_timer();
+                        // 控制端用 `#vd_res <宽>x<高>` 这条聊天消息把客户端的物理分辨率
+                        // 传给被控端，超级屏据此生成同尺寸的虚拟屏。这是内部协议消息，
+                        // 不能透传给连接管理器的聊天窗口。
+                        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                        if c.text.starts_with("#vd_res ") {
+                            log::info!("VD: received chat '{}'", c.text);
+                            if let Some(res) = c.text.strip_prefix("#vd_res ") {
+                                let parts: Vec<&str> = res.split('x').collect();
+                                if parts.len() == 2 {
+                                    if let (Ok(w), Ok(h)) =
+                                        (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+                                    {
+                                        if (640..=7680).contains(&w) && (480..=4320).contains(&h) {
+                                            log::info!("VD: stored resolution {}x{}", w, h);
+                                            let decisions = self.vd_controller.handle_resolution(w, h);
+                                            if !decisions.is_empty() {
+                                                log::info!(
+                                                    "VD: processing {} deferred toggle(s) with resolution {}x{}",
+                                                    decisions.len(), w, h
+                                                );
+                                            }
+                                            for decision in decisions {
+                                                self.execute_vd_decision(decision).await;
+                                            }
+                                        } else {
+                                            log::warn!("VD: resolution {}x{} out of range", w, h);
+                                        }
+                                    }
+                                }
+                            }
+                            self.update_auto_disconnect_timer();
+                        } else {
+                            self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
+                            self.chat_unanswered = true;
+                            self.update_auto_disconnect_timer();
+                        }
+                        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                        {
+                            self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
+                            self.chat_unanswered = true;
+                            self.update_auto_disconnect_timer();
+                        }
                     }
                     Some(misc::Union::Option(o)) => {
                         if self.authed_conn_type() == Some(AuthConnType::Remote) {
@@ -4997,6 +5042,21 @@ impl Connection<'_> {
                 );
             }
             drop(lock);
+        }
+    }
+
+    /// 检查"控制端迟迟不发 #vd_res"的超时，超时后用默认分辨率把虚拟屏建起来。
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    async fn check_pending_vd_timeout(&mut self) {
+        let decisions = self.vd_controller.check_timeout();
+        if !decisions.is_empty() {
+            log::info!(
+                "VD: timeout - processing {} deferred toggle(s) with default resolution",
+                decisions.len()
+            );
+            for decision in decisions {
+                self.execute_vd_decision(decision).await;
+            }
         }
     }
 

@@ -938,6 +938,21 @@ pub fn fix_key_down_timeout_loop() {
     });
     if let Err(err) = ctrlc::set_handler(move || {
         fix_key_down_timeout_at_exit();
+        // 优雅关闭 EVDI 虚拟显示器。少了这步，进程退出时内核会突然回收 DRM fd，
+        // KScreen 收到热插拔事件后直接段错误（.deb 升级时必现）。
+        #[cfg(target_os = "linux")]
+        {
+            // 看门狗：万一 EVDI 清理卡住（比如锁死锁），15 秒后强退。
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                log::warn!("EVDI shutdown watchdog: cleanup timed out, forcing exit");
+                std::process::exit(1);
+            });
+            log::info!("EVDI: graceful shutdown — closing all virtual displays");
+            if let Err(e) = crate::virtual_display_manager::linux_evdi::reset_all() {
+                log::warn!("EVDI: shutdown cleanup failed: {}", e);
+            }
+        }
         std::process::exit(0); // will call atexit on posix, but not on Windows
     }) {
         log::error!("Failed to set Ctrl-C handler: {}", err);

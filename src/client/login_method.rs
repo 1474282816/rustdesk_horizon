@@ -228,6 +228,8 @@ mod tests {
 
     #[tokio::test]
     async fn request_approval_preserves_saved_password() {
+        // APP_NAME 决定 peers 目录，其他测试会改它；先固定下来，避免 store 和 load 落到不同目录
+        crate::trusted_devices::tests::initialize_config();
         let (mut stream, mut peer) = connection().await;
         let id = format!("skip-saved-password-test-{}", uuid::Uuid::new_v4());
         let mut config = PeerConfig::default();

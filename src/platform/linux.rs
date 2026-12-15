@@ -3460,6 +3460,28 @@ pub fn is_x11() -> bool {
     *IS_X11
 }
 
+/// SELinux 是否处于 Enforcing 模式。
+///
+/// 用于提示用户：强制模式下虚拟显示器（evdi）可能因为策略拒绝而插不上。
+/// 先试 `getenforce`（快），失败再退回 `sestatus`（解析 "Current mode:" 行）。
+#[inline]
+pub fn is_selinux_enforcing() -> bool {
+    match run_cmds("getenforce") {
+        Ok(output) => output.trim() == "Enforcing",
+        Err(_) => match run_cmds("sestatus") {
+            Ok(output) => {
+                for line in output.lines() {
+                    if line.contains("Current mode:") {
+                        return line.contains("enforcing");
+                    }
+                }
+                false
+            }
+            Err(_) => false,
+        },
+    }
+}
+
 /// Get the app ID for shortcuts inhibitor permission.
 /// Returns different ID based on whether running in Flatpak or native.
 /// The ID must match the installed .desktop filename, as GNOME Shell's

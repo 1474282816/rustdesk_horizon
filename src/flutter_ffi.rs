@@ -167,6 +167,7 @@ pub fn session_add_sync(
     password: String,
     is_shared_password: bool,
     conn_token: Option<String>,
+    login_method: String,
 ) -> SyncReturn<String> {
     let add_res = session_add(
         &session_id,
@@ -181,7 +182,7 @@ pub fn session_add_sync(
         password,
         is_shared_password,
         conn_token,
-        "",
+        &login_method,
     );
     // We can't put the remove call together with `std::env::var("IS_TERMINAL_ADMIN")`.
     // Because there are some `bail!` in `session_add()`, we must make sure `IS_TERMINAL_ADMIN` is removed at last.
@@ -283,6 +284,9 @@ pub fn will_session_close_close_session(session_id: SessionID) -> SyncReturn<boo
 
 pub fn session_close(session_id: SessionID) {
     if let Some(session) = sessions::remove_session_by_session_id(&session_id) {
+        // 关掉远程桌面窗口时，按用户设置把同一台机器的其他连接（文件传输、
+        // 端口转发、RDP、摄像头、终端）一并关掉，否则它们会变成看不见的孤儿会话。
+        sessions::close_other_connections_on_remote_desktop_window_close(&session);
         // `release_remote_keys` is not required for mobile platforms in common cases.
         // But we still call it to make the code more stable.
         #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -3028,6 +3032,9 @@ pub fn session_get_common(
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
         let v = if key == "is_screenshot_supported" {
             s.is_screenshot_supported().to_string()
+        } else if key == "login_method" {
+            // 「我的设备」页要展示这台机器是用哪种方式登录的（默认/请求批准等）
+            s.lc.read().unwrap().get_login_method().to_owned()
         } else {
             "".to_owned()
         };

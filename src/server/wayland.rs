@@ -906,6 +906,9 @@ pub(super) fn get_capturer_for_display(
                 privacy_mode_id: 0,
                 _capturer_privacy_mode_id: 0,
                 capturer: Box::new(cap_display_info.capturer.clone()),
+                // Wayland 走 PipeWire 采集，虚拟屏由 evdi 提供但这里不区分，
+                // 超级屏（独占桌面）是 Windows IDD 专属，Wayland 下恒为 false。
+                is_virtual_display: false,
             })
         }
     } else {

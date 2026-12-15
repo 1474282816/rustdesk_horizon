@@ -3691,6 +3691,9 @@ class FFI {
     int? tabWindowId,
     int? display,
     List<int>? displays,
+    /// 登录方式（空串 = 默认；"request-approval" 等），由被控端判定后回传，
+    /// 用于「我的设备」里展示这台机器是用哪种方式登录的。
+    String loginMethod = '',
   }) {
     closed = false;
     if (isMobile) mobileReset();
@@ -3736,6 +3739,7 @@ class FFI {
         password: password ?? '',
         isSharedPassword: isSharedPassword ?? false,
         connToken: connToken,
+        loginMethod: loginMethod,
       );
     } else if (display != null) {
       if (displays == null) {
