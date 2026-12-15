@@ -707,7 +707,6 @@ def build_flutter_deb(version, features):
         f'cp ../res/pam.d/rustdesk.debian {tmpdeb}/etc/pam.d/rustdesk')
     system2(
         f"echo \"#!/bin/sh\" >> {tmpdeb}/usr/share/rustdesk/files/polkit && chmod a+x {tmpdeb}/usr/share/rustdesk/files/polkit")
-        "echo \"#!/bin/sh\" >> tmpdeb/usr/share/rustdesk/files/polkit && chmod a+x tmpdeb/usr/share/rustdesk/files/polkit")
     # Bundle libdrmtap.so only when this build actually enabled the `drm` feature (not with
     # --no-drm). The root service dlopens it in-process by absolute path.
     # `features` is the comma-joined string, so split it: a bare substring test would also match any
