@@ -23,7 +23,6 @@ use gstreamer_app::AppSink;
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
-use hbb_common::{bail, config, platform::linux::CMD_SH, serde_json, ResultType};
 use base::platform::linux::{WaylandDisplayInfo, CMD_SH};
 use hbb_common::{anyhow::anyhow, bail, config, serde_json, ResultType};
 
@@ -172,6 +171,8 @@ pub struct PipeWireCapturable {
     // False when `physical_size` is the portal size standing in for a resolution get_res() could
     // not read.
     physical_size_measured: bool,
+    /// 显示器名（Mutter 路径用来排序和展示；portal 路径为空）
+    pub name: String,
 }
 
 impl PipeWireCapturable {
@@ -193,6 +194,7 @@ impl PipeWireCapturable {
             logical_size: stream.size,
             physical_size: (0, 0),
             physical_size_measured: false,
+            name: String::new(),
         });
         let physical_size_measured = measured.is_ok();
         let physical_size = measured.unwrap_or(stream.size);
@@ -207,6 +209,30 @@ impl PipeWireCapturable {
             logical_size: stream.size,
             physical_size,
             physical_size_measured,
+            name: String::new(),
+        }
+    }
+
+    /// RecordMonitor 路径用：没有 portal 的 D-Bus 连接和 fd，GStreamer 直连 PipeWire 节点。
+    pub fn new_without_fd(
+        path: u64,
+        source_type: u64,
+        position: (i32, i32),
+        physical_size: (usize, usize),
+        logical_size: (usize, usize),
+        name: String,
+    ) -> Self {
+        Self {
+            dbus_conn: None,
+            fd: None,
+            path,
+            source_type,
+            primary: false,
+            position,
+            logical_size,
+            physical_size,
+            physical_size_measured: true,
+            name,
         }
     }
 }
@@ -216,7 +242,9 @@ impl std::fmt::Debug for PipeWireCapturable {
         write!(
             f,
             "PipeWireCapturable {{dbus: {}, fd: {}, path: {}, source_type: {}}}",
-            self.dbus_conn.as_ref().map_or("none".to_string(), |c| c.unique_name().to_string()),
+            self.dbus_conn
+                .as_ref()
+                .map_or("none".to_string(), |c| c.unique_name().to_string()),
             self.fd.as_ref().map_or(-1, |f| f.as_raw_fd()),
             self.path,
             self.source_type
@@ -315,7 +343,10 @@ impl PipeWireRecorder {
         pipeline.use_clock(None::<&gst::Clock>);
 
         let src = gst_element("pipewiresrc")?;
-        src.set_property("fd", &capturable.fd.as_raw_fd())?;
+        // 没有 portal fd 时（Mutter RecordMonitor 路径）不设 fd，pipewiresrc 直连 PipeWire 守护进程
+        if let Some(ref fd) = capturable.fd {
+            src.set_property("fd", &fd.as_raw_fd())?;
+        }
         src.set_property("path", &format!("{}", capturable.path))?;
         src.set_property("keepalive_time", &1_000.as_raw_fd())?;
 
@@ -425,7 +456,9 @@ fn build_dmabuf_pipeline(capturable: &PipeWireCapturable) -> ResultType<(gst::Pi
     pipeline.use_clock(None::<&gst::Clock>);
 
     let src = gst_element("pipewiresrc")?;
-    src.set_property("fd", &capturable.fd.as_raw_fd())?;
+    if let Some(ref fd) = capturable.fd {
+        src.set_property("fd", &fd.as_raw_fd())?;
+    }
     src.set_property("path", &format!("{}", capturable.path))?;
     src.set_property("keepalive_time", &1_000.as_raw_fd())?;
 
@@ -1254,7 +1287,10 @@ fn on_create_session_response(
             // Request both MONITOR (1) and VIRTUAL (4) displays to show Meta-N virtual monitors
             // Type 2 (WINDOW) is omitted to avoid cluttering the dialog with application windows
             args.insert("types".into(), Variant(Box::new(1u32 | 4u32))); // MONITOR | VIRTUAL
-            debug!("ScreenCast: requesting types={} (1=MONITOR, 4=VIRTUAL), multiple=true", 1u32 | 4u32);
+            debug!(
+                "ScreenCast: requesting types={} (1=MONITOR, 4=VIRTUAL), multiple=true",
+                1u32 | 4u32
+            );
 
             if capture_cursor {
                 get_available_cursor_modes().ok().map(|modes| {
@@ -1340,7 +1376,10 @@ fn on_select_devices_response(
 
         // Request both MONITOR (1) and VIRTUAL (4) displays to show Meta-N virtual monitors
         args.insert("types".into(), Variant(Box::new(1u32 | 4u32))); // MONITOR | VIRTUAL
-        debug!("ScreenCast: requesting types={} (1=MONITOR, 4=VIRTUAL), multiple=true", 1u32 | 4u32);
+        debug!(
+            "ScreenCast: requesting types={} (1=MONITOR, 4=VIRTUAL), multiple=true",
+            1u32 | 4u32
+        );
 
         let session = session.clone();
         trace.waiting(PortalStage::SelectSources);
@@ -1464,7 +1503,10 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
                 return Ok(capturables);
             }
             Err(e) => {
-                debug!("Mutter ScreenCast failed: {}, falling back to XDG portal", e);
+                debug!(
+                    "Mutter ScreenCast failed: {}, falling back to XDG portal",
+                    e
+                );
             }
         }
     }
@@ -1518,14 +1560,16 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
 fn get_capturables_via_mutter() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
     debug!("Attempting Mutter ScreenCast RecordMonitor (automatic, no dialog)...");
 
-    let mut mutter_info = MUTTER_SCREENCAST_INFO.lock()
+    let mut mutter_info = MUTTER_SCREENCAST_INFO
+        .lock()
         .map_err(|e| DBusError(format!("Failed to lock MUTTER_SCREENCAST_INFO: {}", e)))?;
 
-    let connectors = super::mutter_capture::get_all_physical_connectors()
-        .map_err(|e| DBusError(e))?;
+    let connectors =
+        super::mutter_capture::get_all_physical_connectors().map_err(|e| DBusError(e))?;
 
     // Smart recreation: only recreate sessions when the set of connectors changes
-    let active_connectors: std::collections::HashSet<&str> = connectors.iter()
+    let active_connectors: std::collections::HashSet<&str> = connectors
+        .iter()
         .filter(|c| !c.name.starts_with("Meta-"))
         .map(|c| c.name.as_str())
         .collect();
@@ -1536,8 +1580,10 @@ fn get_capturables_via_mutter() -> Result<Vec<PipeWireCapturable>, Box<dyn Error
             let session_connectors: std::collections::HashSet<&str> =
                 info.sessions.iter().map(|s| s.connector.as_str()).collect();
             if session_connectors != active_connectors {
-                debug!("Mutter sessions stale: sessions={:?} but connectors={:?}, recreating",
-                    session_connectors, active_connectors);
+                debug!(
+                    "Mutter sessions stale: sessions={:?} but connectors={:?}, recreating",
+                    session_connectors, active_connectors
+                );
                 true
             } else {
                 false
@@ -1550,15 +1596,23 @@ fn get_capturables_via_mutter() -> Result<Vec<PipeWireCapturable>, Box<dyn Error
             for session in &old_info.sessions {
                 let _ = super::mutter_capture::stop_session(&session.session_path);
             }
-            debug!("Mutter: closed {} stale sessions before recreation", old_info.sessions.len());
+            debug!(
+                "Mutter: closed {} stale sessions before recreation",
+                old_info.sessions.len()
+            );
         }
         let (conn, sessions) = super::mutter_capture::create_all_sessions_on_shared_conn()
             .map_err(|e| DBusError(e))?;
-        debug!("Mutter: created {} RecordMonitor sessions on shared D-Bus connection", sessions.len());
+        debug!(
+            "Mutter: created {} RecordMonitor sessions on shared D-Bus connection",
+            sessions.len()
+        );
         *mutter_info = Some(MutterScreenCastInfo { conn, sessions });
     } else {
-        debug!("Mutter: reusing {} existing RecordMonitor sessions (stable node IDs)",
-            mutter_info.as_ref().unwrap().sessions.len());
+        debug!(
+            "Mutter: reusing {} existing RecordMonitor sessions (stable node IDs)",
+            mutter_info.as_ref().unwrap().sessions.len()
+        );
     }
 
     let info = mutter_info.as_ref().unwrap();
@@ -1569,11 +1623,29 @@ fn get_capturables_via_mutter() -> Result<Vec<PipeWireCapturable>, Box<dyn Error
         let connector = connectors.iter().find(|c| c.name == session.connector);
         let (x, y, w, h, scale, name, is_primary) = connector.map_or(
             (0, 0, 1920, 1080, 1.0, session.connector.clone(), false),
-            |c| (c.x, c.y, c.width as usize, c.height as usize, c.scale, c.name.clone(), c.is_primary),
+            |c| {
+                (
+                    c.x,
+                    c.y,
+                    c.width as usize,
+                    c.height as usize,
+                    c.scale,
+                    c.name.clone(),
+                    c.is_primary,
+                )
+            },
         );
 
-        let logical_w = if scale > 0.0 { (w as f64 / scale).round() as usize } else { w };
-        let logical_h = if scale > 0.0 { (h as f64 / scale).round() as usize } else { h };
+        let logical_w = if scale > 0.0 {
+            (w as f64 / scale).round() as usize
+        } else {
+            w
+        };
+        let logical_h = if scale > 0.0 {
+            (h as f64 / scale).round() as usize
+        } else {
+            h
+        };
 
         let mut capturable = PipeWireCapturable::new_without_fd(
             session.node_id as u64,
@@ -1591,9 +1663,20 @@ fn get_capturables_via_mutter() -> Result<Vec<PipeWireCapturable>, Box<dyn Error
 
     capturables.sort_by(|a, b| a.name.cmp(&b.name));
 
-    tracing::info!("Mutter RecordMonitor: {} capturables WITHOUT user dialog (sorted by name)", capturables.len());
+    tracing::info!(
+        "Mutter RecordMonitor: {} capturables WITHOUT user dialog (sorted by name)",
+        capturables.len()
+    );
     for (i, c) in capturables.iter().enumerate() {
-        tracing::info!("  Display {}: {} at ({},{}) {}x{}", i, c.name, c.position.0, c.position.1, c.physical_size.0, c.physical_size.1);
+        tracing::info!(
+            "  Display {}: {} at ({},{}) {}x{}",
+            i,
+            c.name,
+            c.position.0,
+            c.position.1,
+            c.physical_size.0,
+            c.physical_size.1
+        );
     }
     Ok(capturables)
 }
@@ -2129,6 +2212,7 @@ fn fill_multi_matched_positions_cursor(
                     logical_size: pw_stream_with_cursor.size,
                     physical_size: (0, 0),
                     physical_size_measured: false,
+                    name: String::new(),
                 })?;
                 // Take first frame and copy owned buffer to avoid borrow across second capture
                 let (is_bgr, w, first_buf): (bool, usize, Vec<u8>) =
