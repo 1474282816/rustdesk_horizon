@@ -1120,17 +1120,25 @@ jobs:
           # 用 init 脚本把阿里云镜像换到 repositories 最前面。
           mkdir -p "$HOME/.gradle/init.d"
           cat > "$HOME/.gradle/init.d/mirrors.gradle" <<'EOF'
-          settingsEvaluated { settings ->
+          // 覆盖所有 settings（含 Flutter SDK 自带的 included build 和每个子项目），
+          // 把阿里云镜像放到最前面，绕开 Maven Central 的 429 限流。
+          def addMirrors = { handler ->
+              handler.maven { url 'https://maven.aliyun.com/repository/google' }
+              handler.maven { url 'https://maven.aliyun.com/repository/central' }
+              handler.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+              handler.mavenCentral()
+              handler.google()
+              handler.gradlePluginPortal()
+          }
+          beforeSettings { settings ->
               try {
                   def repos = settings.dependencyResolutionManagement.repositories
                   repos.clear()
-                  repos.maven { url 'https://maven.aliyun.com/repository/google' }
-                  repos.maven { url 'https://maven.aliyun.com/repository/central' }
-                  repos.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-                  repos.mavenCentral()
-              } catch (Exception e) {
-                  println "mirror init skipped: $e"
-              }
+                  addMirrors(repos)
+              } catch (Exception ignored) { }
+              try {
+                  addMirrors(settings.pluginManagement.repositories)
+              } catch (Exception ignored) { }
           }
           EOF
           # Increase Gradle JVM memory for CI builds
@@ -1346,17 +1354,25 @@ jobs:
           # 用 init 脚本把阿里云镜像换到 repositories 最前面。
           mkdir -p "$HOME/.gradle/init.d"
           cat > "$HOME/.gradle/init.d/mirrors.gradle" <<'EOF'
-          settingsEvaluated { settings ->
+          // 覆盖所有 settings（含 Flutter SDK 自带的 included build 和每个子项目），
+          // 把阿里云镜像放到最前面，绕开 Maven Central 的 429 限流。
+          def addMirrors = { handler ->
+              handler.maven { url 'https://maven.aliyun.com/repository/google' }
+              handler.maven { url 'https://maven.aliyun.com/repository/central' }
+              handler.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+              handler.mavenCentral()
+              handler.google()
+              handler.gradlePluginPortal()
+          }
+          beforeSettings { settings ->
               try {
                   def repos = settings.dependencyResolutionManagement.repositories
                   repos.clear()
-                  repos.maven { url 'https://maven.aliyun.com/repository/google' }
-                  repos.maven { url 'https://maven.aliyun.com/repository/central' }
-                  repos.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-                  repos.mavenCentral()
-              } catch (Exception e) {
-                  println "mirror init skipped: $e"
-              }
+                  addMirrors(repos)
+              } catch (Exception ignored) { }
+              try {
+                  addMirrors(settings.pluginManagement.repositories)
+              } catch (Exception ignored) { }
           }
           EOF
           # Increase Gradle JVM memory for CI builds
