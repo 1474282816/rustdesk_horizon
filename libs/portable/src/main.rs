@@ -330,7 +330,7 @@ fn main() -> Result<(), String> {
             // 自动更新（--update）也走这条路，所以不需要额外的静默开关。
             args = vec!["--silent-install".to_owned()];
             execute(exe, args, false);
-            return;
+            return Ok(());
         }
         if click_setup {
             args = vec!["--install".to_owned()];
