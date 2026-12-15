@@ -2455,11 +2455,11 @@ jobs:
           name: ${{ env.DEB }}
           path: ${{ env.DEB }}
 
-  build-rustdesk-linux-sciter:
+  build-fulldesk-linux-sciter:
     if: ${{ inputs.upload-artifact }}
     needs: [validate-update-metadata-keys]
     runs-on: ${{ matrix.job.on }}
-    name: build-rustdesk-linux-sciter ${{ matrix.job.target }}
+    name: build-fulldesk-linux-sciter ${{ matrix.job.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -2724,7 +2724,7 @@ jobs:
 
   build-appimage:
     name: Build appimage ${{ matrix.job.target }}
-    needs: [build-rustdesk-linux]
+    needs: [build-fulldesk-linux]
     runs-on: ubuntu-22.04
     if: ${{ inputs.upload-artifact && (inputs.platforms == 'all' || contains(inputs.platforms, 'linux')) }}
     strategy:
@@ -2788,8 +2788,8 @@ jobs:
   build-flatpak:
     name: Build flatpak ${{ matrix.job.target }}${{ matrix.job.suffix }}
     needs:
-      - build-rustdesk-linux
-      - build-rustdesk-linux-sciter
+      - build-fulldesk-linux
+      - build-fulldesk-linux-sciter
     runs-on: ${{ matrix.job.on }}
     if: ${{ inputs.upload-artifact && (inputs.platforms == 'all' || contains(inputs.platforms, 'linux')) }}
     strategy:
