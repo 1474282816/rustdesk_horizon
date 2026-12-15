@@ -874,6 +874,55 @@ pub mod service {
     /// Build a dynamic char→(evdev::Key, is_shift) map by parsing the system's
     /// XKB keymap via `xkbcomp`. This correctly handles non-US layouts (AZERTY,
     /// QWERTZ, etc.) where the character positions differ from QWERTY.
+    /// Convert an XKB keysym name to an ASCII char.
+    /// Returns None for dead keys, non-ASCII symbols, or unknown keysyms.
+    fn xkb_sym_to_char(sym: &str) -> Option<char> {
+        // Single ASCII character keysyms (e.g., "a", "A", "1")
+        if sym.len() == 1 {
+            let ch = sym.chars().next()?;
+            if ch.is_ascii() {
+                return Some(ch);
+            }
+        }
+        // Named keysyms → ASCII char
+        match sym {
+            "space" => Some(' '),
+            "exclam" => Some('!'),
+            "at" => Some('@'),
+            "numbersign" => Some('#'),
+            "dollar" => Some('$'),
+            "percent" => Some('%'),
+            "asciicircum" => Some('^'),
+            "ampersand" => Some('&'),
+            "asterisk" => Some('*'),
+            "parenleft" => Some('('),
+            "parenright" => Some(')'),
+            "minus" => Some('-'),
+            "underscore" => Some('_'),
+            "equal" => Some('='),
+            "plus" => Some('+'),
+            "bracketleft" => Some('['),
+            "bracketright" => Some(']'),
+            "braceleft" => Some('{'),
+            "braceright" => Some('}'),
+            "backslash" => Some('\\'),
+            "bar" => Some('|'),
+            "semicolon" => Some(';'),
+            "colon" => Some(':'),
+            "apostrophe" => Some('\''),
+            "quotedbl" => Some('"'),
+            "grave" => Some('`'),
+            "asciitilde" => Some('~'),
+            "comma" => Some(','),
+            "period" => Some('.'),
+            "slash" => Some('/'),
+            "less" => Some('<'),
+            "greater" => Some('>'),
+            "question" => Some('?'),
+            _ => None, // dead keys, accented chars, etc. — skip
+        }
+    }
+
     fn build_dynamic_layout_map() -> Option<HashMap<char, (evdev::Key, bool)>> {
         // XKB key name → evdev keycode mapping (standard for evdev-based systems)
         let xkb_to_evdev: &[(&str, u16)] = &[
@@ -1811,7 +1860,7 @@ pub(crate) mod mouce {
     pub(super) const LED_CAPSL: c_int = 0x01;
     pub(super) const LED_SCROLLL: c_int = 0x02;
     const SYN_REPORT: c_int = 0x00;
-    const EV_SYN: c_int = 0x00;
+    pub(super) const EV_SYN: c_int = 0x00;
     // client 模块的 DirectUInputKeyboard 通过 `use super::mouce::*` 取这个常量
     pub(super) const BUS_USB: c_ushort = 0x03;
     // libinput's evdev_tag_external_mouse() tags any BUS_USB/BUS_BLUETOOTH

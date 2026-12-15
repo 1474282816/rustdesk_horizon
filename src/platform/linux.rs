@@ -17,7 +17,7 @@ use hbb_common::{
     allow_err,
     anyhow::anyhow,
     bail,
-    config::{keys::OPTION_ALLOW_LINUX_HEADLESS, Config},
+    config::Config,
     libc::{c_char, c_int, c_long, c_uint, c_ulong, c_void},
     log,
     regex::{Captures, Regex},
@@ -693,6 +693,7 @@ pub fn prepare_evdi() {
     log::info!("EVDI: preparation complete");
 }
 
+#[cfg(feature = "drm")]
 pub fn is_login_screen_wayland_cached() -> bool {
     *IS_LOGIN_SCREEN_WAYLAND
 }
@@ -1935,7 +1936,9 @@ pub fn is_root() -> bool {
 
 /// 是否允许在无显示器的 Linux 上起 headless 虚拟屏（由设置项控制）。
 pub fn is_headless_allowed() -> bool {
-    Config::get_option(OPTION_ALLOW_LINUX_HEADLESS) == "Y"
+    // key 与 fork 时代的设置项一致；hbb_common 是 submodule，1.5.5 的 keys 里没有它，
+    // 这里直接用字面量，避免为了一个字符串去改 submodule。
+    Config::get_option("allow-linux-headless") == "Y"
 }
 
 fn is_opensuse() -> bool {
