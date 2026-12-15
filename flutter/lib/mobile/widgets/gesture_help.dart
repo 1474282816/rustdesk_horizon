@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/gesture_map_model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:toggle_switch/toggle_switch.dart';
+import 'uu_mobile.dart';
 
 class GestureIcons {
   static const String _family = 'gestureicons';
@@ -42,12 +46,14 @@ class GestureHelp extends StatefulWidget {
       required this.touchMode,
       required this.onTouchModeChange,
       required this.virtualMouseMode,
-      this.inputModel})
+      this.inputModel,
+      this.onChanged})
       : super(key: key);
   final bool touchMode;
   final OnTouchModeChange onTouchModeChange;
   final VirtualMouseMode virtualMouseMode;
   final InputModel? inputModel;
+  final VoidCallback? onChanged;
 
   @override
   State<StatefulWidget> createState() =>
@@ -58,6 +64,7 @@ class _GestureHelpState extends State<GestureHelp> {
   late int _selectedIndex;
   late bool _touchMode;
   final VirtualMouseMode _virtualMouseMode;
+  bool _showAllGestures = false;
 
   _GestureHelpState(bool touchMode, VirtualMouseMode virtualMouseMode)
       : _virtualMouseMode = virtualMouseMode {
@@ -66,11 +73,122 @@ class _GestureHelpState extends State<GestureHelp> {
   }
 
   /// Helper to exit relative mouse mode when certain conditions are met.
-  /// This reduces code duplication across multiple UI callbacks.
   void _exitRelativeMouseModeIf(bool condition) {
     if (condition) {
       widget.inputModel?.setRelativeMouseMode(false);
     }
+  }
+
+  void _showActionPicker(GestureInput input, GestureAction currentAction) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(translate(
+            GestureMapModel.cardInputLabels[input] ?? input.name)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: GestureAction.values.map((action) {
+              return RadioListTile<GestureAction>(
+                title: Text(translate(
+                    gestureActionLabels[action] ?? action.name)),
+                value: action,
+                groupValue: currentAction,
+                onChanged: (v) async {
+                  if (v != null) {
+                    await GestureMapModel.setAction(
+                        _touchMode, input, v);
+                    Navigator.pop(ctx);
+                    setState(() {});
+                  }
+                },
+              );
+            }).toList(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Build a checkbox tied to a local option.
+  /// [defaultOn]: when true, an empty stored value means checked (default on).
+  Widget _buildOptionCheckbox({required String key, required String label,
+      bool notifyParent = false, bool defaultOn = false}) {
+    final raw = bind.mainGetLocalOption(key: key);
+    final bool checked = raw.isEmpty ? defaultOn : raw == 'Y';
+    void toggle() async {
+      final newChecked = !checked;
+      await bind.mainSetLocalOption(
+        key: key,
+        value: newChecked ? 'Y' : 'N',
+      );
+      setState(() {});
+      if (notifyParent) widget.onChanged?.call();
+    }
+    return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Checkbox(
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            value: checked,
+            onChanged: (_) => toggle(),
+          ),
+          Flexible(
+            child: InkWell(
+              onTap: toggle,
+              child: Text(translate(label),
+                  overflow: TextOverflow.ellipsis, maxLines: 1),
+            ),
+          ),
+        ],
+      );
+  }
+
+  List<Widget> _buildGestureCards(double width) {
+    final defaultInputs = _touchMode
+        ? GestureMapModel.displayedTouchInputs
+        : GestureMapModel.displayedMouseInputs;
+
+    final inputs = _showAllGestures
+        ? GestureInput.values
+        : defaultInputs;
+
+    final cards = inputs.map((input) {
+      final action = GestureMapModel.getAction(_touchMode, input);
+      final isConfigurable =
+          GestureMapModel.configurableInputs.contains(input);
+      final isCustom = !GestureMapModel.isDefault(_touchMode, input);
+      final actionLabel =
+          translate(gestureActionLabels[action] ?? action.name);
+      final inputLabel = translate(
+          GestureMapModel.cardInputLabels[input] ?? input.name);
+      final icon = GestureMapModel.iconForInput(input);
+
+      return GestureInfo(
+        width: width,
+        icon: icon,
+        fromText: inputLabel,
+        toText: actionLabel,
+        isCustom: isCustom,
+        onTap: isConfigurable
+            ? () => _showActionPicker(input, action)
+            : null,
+      );
+    }).toList();
+
+    // Add +/- toggle card
+    cards.add(GestureInfo(
+      width: width,
+      icon: _showAllGestures ? Icons.remove_circle_outline : Icons.add_circle_outline,
+      fromText: '',
+      toText: _showAllGestures
+          ? translate('Show less')
+          : translate('Show more'),
+      onTap: () => setState(() => _showAllGestures = !_showAllGestures),
+    ));
+
+    return cards;
   }
 
   @override
@@ -85,74 +203,91 @@ class _GestureHelpState extends State<GestureHelp> {
     }
     return Center(
         child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12.0),
+            padding: const EdgeInsets.symmetric(vertical: 12.0, horizontal: 4.0),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Center(
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: size.width - 8),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      ToggleSwitch(
-                        initialLabelIndex: _selectedIndex,
-                        activeFgColor: Colors.white,
-                        inactiveFgColor: Colors.white60,
-                        activeBgColor: [MyTheme.accent],
-                        inactiveBgColor: Theme.of(context).hintColor,
-                        totalSwitches: 2,
-                        minWidth: 150,
-                        fontSize: 15,
-                        iconSize: 18,
-                        labels: [
-                          translate("Mouse mode"),
-                          translate("Touch mode")
-                        ],
-                        icons: [Icons.mouse, Icons.touch_app],
-                        onToggle: (index) {
-                          setState(() {
-                            if (_selectedIndex != index) {
-                              _selectedIndex = index ?? 0;
-                              _touchMode = index == 0 ? false : true;
-                              widget.onTouchModeChange(_touchMode);
-                              // Exit relative mouse mode when switching to touch mode
-                              _exitRelativeMouseModeIf(_touchMode);
-                            }
-                          });
-                        },
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: ToggleSwitch(
+                          initialLabelIndex: _selectedIndex,
+                          activeFgColor: Colors.white,
+                          inactiveFgColor:
+                              UuMobileColors.darkTextSecondary,
+                          activeBgColor: [UuMobileColors.primary],
+                          inactiveBgColor: UuMobileColors.darkSurface2,
+                          totalSwitches: 2,
+                          minWidth: 150,
+                          fontSize: 15,
+                          iconSize: 18,
+                          labels: [
+                            translate("Mouse mode"),
+                            translate("Touch mode")
+                          ],
+                          icons: [Icons.mouse, Icons.touch_app],
+                          onToggle: (index) {
+                            setState(() {
+                              if (_selectedIndex != index) {
+                                _selectedIndex = index ?? 0;
+                                _touchMode = index == 0 ? false : true;
+                                widget.onTouchModeChange(_touchMode);
+                                _exitRelativeMouseModeIf(_touchMode);
+                              }
+                            });
+                          },
+                        ),
                       ),
-                      Transform.translate(
-                        offset: const Offset(-10.0, 0.0),
-                        child: Row(
+                      const SizedBox(height: 8),
+                      Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Checkbox(
-                              value: _virtualMouseMode.showVirtualMouse,
-                              onChanged: (value) async {
-                                if (value == null) return;
-                                await _virtualMouseMode.toggleVirtualMouse();
-                                // Exit relative mouse mode when virtual mouse is hidden
-                                _exitRelativeMouseModeIf(
-                                    !_virtualMouseMode.showVirtualMouse);
-                                setState(() {});
-                              },
+                            Flexible(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Checkbox(
+                                    visualDensity: VisualDensity.compact,
+                                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    value: _virtualMouseMode.showVirtualMouse,
+                                    onChanged: (value) async {
+                                      if (value == null) return;
+                                      await _virtualMouseMode.toggleVirtualMouse();
+                                      _exitRelativeMouseModeIf(
+                                          !_virtualMouseMode.showVirtualMouse);
+                                      setState(() {});
+                                    },
+                                  ),
+                                  Flexible(
+                                    child: InkWell(
+                                      onTap: () async {
+                                        await _virtualMouseMode.toggleVirtualMouse();
+                                        _exitRelativeMouseModeIf(
+                                            !_virtualMouseMode.showVirtualMouse);
+                                        setState(() {});
+                                      },
+                                      child: Text(translate('Show virtual mouse'),
+                                          overflow: TextOverflow.ellipsis,
+                                          maxLines: 1),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                            InkWell(
-                              onTap: () async {
-                                await _virtualMouseMode.toggleVirtualMouse();
-                                // Exit relative mouse mode when virtual mouse is hidden
-                                _exitRelativeMouseModeIf(
-                                    !_virtualMouseMode.showVirtualMouse);
-                                setState(() {});
-                              },
-                              child: Text(translate('Show virtual mouse')),
+                            Flexible(
+                              child: _buildOptionCheckbox(
+                                key: kOptionShowKeyHelpPanel,
+                                label: 'Show keyboard shortcuts panel',
+                                notifyParent: true,
+                              ),
                             ),
                           ],
-                        ),
                       ),
                       if (_touchMode && _virtualMouseMode.showVirtualMouse)
                         Padding(
-                          // Indent "Virtual mouse size"
                           padding: const EdgeInsets.only(left: 24.0),
                           child: SizedBox(
                             width: 260,
@@ -201,58 +336,57 @@ class _GestureHelpState extends State<GestureHelp> {
                           ),
                         ),
                       if (!_touchMode && _virtualMouseMode.showVirtualMouse)
-                        Transform.translate(
-                          offset: const Offset(-10.0, -12.0),
-                          child: Padding(
-                              // Indent "Show virtual joystick"
+                        Padding(
                               padding: const EdgeInsets.only(left: 24.0),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Checkbox(
+                                    visualDensity: VisualDensity.compact,
+                                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                     value:
                                         _virtualMouseMode.showVirtualJoystick,
                                     onChanged: (value) async {
                                       if (value == null) return;
                                       await _virtualMouseMode
                                           .toggleVirtualJoystick();
-                                      // Exit relative mouse mode when joystick is hidden
                                       _exitRelativeMouseModeIf(
                                           !_virtualMouseMode
                                               .showVirtualJoystick);
                                       setState(() {});
                                     },
                                   ),
-                                  InkWell(
-                                    onTap: () async {
-                                      await _virtualMouseMode
-                                          .toggleVirtualJoystick();
-                                      // Exit relative mouse mode when joystick is hidden
-                                      _exitRelativeMouseModeIf(
-                                          !_virtualMouseMode
-                                              .showVirtualJoystick);
-                                      setState(() {});
-                                    },
-                                    child: Text(
-                                        translate("Show virtual joystick")),
+                                  Flexible(
+                                    child: InkWell(
+                                      onTap: () async {
+                                        await _virtualMouseMode
+                                            .toggleVirtualJoystick();
+                                        _exitRelativeMouseModeIf(
+                                            !_virtualMouseMode
+                                                .showVirtualJoystick);
+                                        setState(() {});
+                                      },
+                                      child: Text(
+                                          translate("Show virtual joystick"),
+                                          overflow: TextOverflow.ellipsis,
+                                          maxLines: 1),
+                                    ),
                                   ),
                                 ],
                               )),
-                        ),
-                      // Relative mouse mode option - only visible when joystick is shown
+                      // Relative mouse mode option
                       if (!_touchMode &&
                           _virtualMouseMode.showVirtualMouse &&
                           _virtualMouseMode.showVirtualJoystick &&
                           widget.inputModel != null)
-                        Obx(() => Transform.translate(
-                              offset: const Offset(-10.0, -24.0),
-                              child: Padding(
-                                  // Indent further for 'Relative mouse mode'
+                        Obx(() => Padding(
                                   padding: const EdgeInsets.only(left: 48.0),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Checkbox(
+                                        visualDensity: VisualDensity.compact,
+                                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                         value: widget.inputModel!
                                             .relativeMouseMode.value,
                                         onChanged: (value) {
@@ -261,89 +395,65 @@ class _GestureHelpState extends State<GestureHelp> {
                                               .setRelativeMouseMode(value);
                                         },
                                       ),
-                                      InkWell(
-                                        onTap: () {
-                                          widget.inputModel!
-                                              .toggleRelativeMouseMode();
-                                        },
-                                        child: Text(
-                                            translate('Relative mouse mode')),
+                                      Flexible(
+                                        child: InkWell(
+                                          onTap: () {
+                                            widget.inputModel!
+                                                .toggleRelativeMouseMode();
+                                          },
+                                          child: Text(
+                                              translate('Relative mouse mode'),
+                                              overflow: TextOverflow.ellipsis,
+                                              maxLines: 1),
+                                        ),
                                       ),
                                     ],
                                   )),
-                            )),
+                            ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: _buildOptionCheckbox(
+                              key: _touchMode
+                                  ? kOptionHideLocalCursorTouch
+                                  : kOptionHideLocalCursorMouse,
+                              label: 'Hide local cursor',
+                              notifyParent: true,
+                              defaultOn: _touchMode,
+                            ),
+                          ),
+                          Flexible(
+                            child: _buildOptionCheckbox(
+                              key: _touchMode
+                                  ? kOptionHideRemoteCursorTouch
+                                  : kOptionHideRemoteCursorMouse,
+                              label: 'Hide distant cursor',
+                              notifyParent: true,
+                              defaultOn: _touchMode,
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
+                ),
+                const SizedBox(height: 4),
+                // Reset to default button
+                TextButton.icon(
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: Text(translate('Reset to default'),
+                      style: const TextStyle(fontSize: 12)),
+                  onPressed: () async {
+                    await GestureMapModel.resetDefaults(_touchMode);
+                    setState(() {});
+                  },
                 ),
                 Container(
                     child: Wrap(
                   spacing: space,
                   runSpacing: 2 * space,
-                  children: _touchMode
-                      ? [
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconMobileTouch,
-                              translate("One-Finger Tap"),
-                              translate("Left Mouse")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGesturePressHold,
-                              translate("One-Long Tap"),
-                              translate("Right Mouse")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGestureFSwipeRight,
-                              translate("One-Finger Move"),
-                              translate("Mouse Drag")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGestureFThreeFingers,
-                              translate("Three-Finger vertically"),
-                              translate("Mouse Wheel")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGestureFDrag,
-                              translate("Two-Finger Move"),
-                              translate("Canvas Move")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGesturePinch,
-                              translate("Pinch to Zoom"),
-                              translate("Canvas Zoom")),
-                        ]
-                      : [
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconMobileTouch,
-                              translate("One-Finger Tap"),
-                              translate("Left Mouse")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGesturePressHold,
-                              translate("One-Long Tap"),
-                              translate("Right Mouse")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGestureFSwipeRight,
-                              translate("Double Tap & Move"),
-                              translate("Mouse Drag")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGestureFThreeFingers,
-                              translate("Three-Finger vertically"),
-                              translate("Mouse Wheel")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGestureFDrag,
-                              translate("Two-Finger Move"),
-                              translate("Canvas Move")),
-                          GestureInfo(
-                              width,
-                              GestureIcons.iconGesturePinch,
-                              translate("Pinch to Zoom"),
-                              translate("Canvas Zoom")),
-                        ],
+                  children: _buildGestureCards(width),
                 )),
               ],
             )));
@@ -351,41 +461,71 @@ class _GestureHelpState extends State<GestureHelp> {
 }
 
 class GestureInfo extends StatelessWidget {
-  const GestureInfo(this.width, this.icon, this.fromText, this.toText,
-      {Key? key})
-      : super(key: key);
+  const GestureInfo({
+    Key? key,
+    required this.width,
+    required this.icon,
+    required this.fromText,
+    required this.toText,
+    this.isCustom = false,
+    this.onTap,
+  }) : super(key: key);
 
   final String fromText;
   final String toText;
   final IconData icon;
   final double width;
-
-  final iconSize = 35.0;
-  final iconColor = MyTheme.accent;
+  final bool isCustom;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final accentColor = UuMobileColors.primary;
+    final iconColor = isCustom ? accentColor : accentColor;
+    const iconSize = 35.0;
+
+    final content = Container(
         width: width,
         child: Column(
           children: [
-            Icon(
-              icon,
-              size: iconSize,
-              color: iconColor,
+            Stack(
+              alignment: Alignment.topRight,
+              children: [
+                Icon(icon, size: iconSize, color: iconColor),
+                if (onTap != null)
+                  Icon(Icons.edit, size: 10,
+                      color: Theme.of(context).hintColor.withOpacity(0.6)),
+              ],
             ),
             SizedBox(height: 6),
             Text(fromText,
                 textAlign: TextAlign.center,
-                style:
-                    TextStyle(fontSize: 9, color: Theme.of(context).hintColor)),
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+                style: TextStyle(
+                    fontSize: 9, color: Theme.of(context).hintColor)),
             SizedBox(height: 3),
             Text(toText,
                 textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
                 style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).textTheme.bodySmall?.color))
+                  fontSize: 12,
+                  fontWeight: isCustom ? FontWeight.bold : FontWeight.normal,
+                  color: isCustom
+                      ? accentColor
+                      : Theme.of(context).textTheme.bodySmall?.color,
+                )),
           ],
         ));
+
+    if (onTap != null) {
+      return InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: content,
+      );
+    }
+    return content;
   }
 }

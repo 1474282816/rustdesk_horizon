@@ -181,6 +181,13 @@ void showServerSettingsWithValue(
   ];
 
   dialogManager.show((setState, close, context) {
+    // API 服务器允许只填域名，保存时补全 https://
+    String normalizeApiServer(String v) {
+      if (v.isEmpty) return v;
+      if (v.startsWith('http://') || v.startsWith('https://')) return v;
+      return 'https://$v';
+    }
+
     Future<bool> submit() async {
       setState(() {
         isInProgress = true;
@@ -191,7 +198,7 @@ void showServerSettingsWithValue(
           ServerConfig(
               idServer: idCtrl.text.trim(),
               relayServer: relayCtrl.text.trim(),
-              apiServer: apiCtrl.text.trim(),
+              apiServer: normalizeApiServer(apiCtrl.text.trim()),
               key: keyCtrl.text.trim()));
       setState(() {
         isInProgress = false;
@@ -262,11 +269,14 @@ void showServerSettingsWithValue(
                     apiCtrl,
                     apiServerMsg.value,
                     validator: (v) {
-                      if (v != null && v.isNotEmpty) {
-                        if (!(v.startsWith('http://') ||
-                            v.startsWith("https://"))) {
-                          return translate("invalid_http");
-                        }
+                      if (v == null || v.isEmpty) return null;
+                      // 协议头可以省略，提交时会补 https://
+                      if (v.startsWith('http://') ||
+                          v.startsWith('https://')) {
+                        return null;
+                      }
+                      if (v.contains(RegExp(r'\s'))) {
+                        return translate("invalid_http");
                       }
                       return null;
                     },

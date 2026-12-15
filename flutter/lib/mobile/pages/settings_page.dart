@@ -15,9 +15,12 @@ import '../../common.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 import '../../consts.dart';
+import '../../desktop/widgets/uu/uu_i18n.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/dialog.dart';
+import '../widgets/uu_mobile.dart';
+import 'theme_settings_page.dart';
 import 'home_page.dart';
 import 'scan_page.dart';
 
@@ -29,7 +32,7 @@ class SettingsPage extends StatefulWidget implements PageShape {
   final icon = Icon(Icons.settings);
 
   @override
-  final appBarActions = bind.isDisableSettings() ? [] : [ScanButton()];
+  final appBarActions = <Widget>[];
 
   @override
   State<SettingsPage> createState() => _SettingsState();
@@ -100,6 +103,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _enableIpv6Punch = false;
   var _isUsingPublicServer = false;
   var _allowAskForNoteAtEndOfConnection = false;
+  var _preventSleepWhileConnected = true;
 
   _SettingsState() {
     _enableAbr = option2bool(
@@ -140,6 +144,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     _enableIpv6Punch = mainGetLocalBoolOptionSync(kOptionEnableIpv6Punch);
     _allowAskForNoteAtEndOfConnection =
         mainGetLocalBoolOptionSync(kOptionAllowAskForNoteAtEndOfConnection);
+    _preventSleepWhileConnected =
+        mainGetLocalBoolOptionSync(kOptionKeepAwakeDuringOutgoingSessions);
     _showTerminalExtraKeys =
         mainGetLocalBoolOptionSync(kOptionEnableShowTerminalExtraKeys);
   }
@@ -672,32 +678,46 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             },
     ));
 
+    enhancementsTiles.add(SettingsTile.switchTile(
+      initialValue:
+          bind.mainGetLocalOption(key: kOptionAutoOpenKeyboard) == 'Y',
+      title: Text(translate('Auto open keyboard')),
+      onToggle: (value) async {
+        await bind.mainSetLocalOption(
+            key: kOptionAutoOpenKeyboard, value: value ? 'Y' : '');
+        setState(() {});
+      },
+    ));
+    enhancementsTiles.add(SettingsTile.switchTile(
+      initialValue:
+          bind.mainGetLocalOption(key: kOptionAutoRotation) == 'Y',
+      title: Text(translate('Auto rotation')),
+      onToggle: (value) async {
+        await bind.mainSetLocalOption(
+            key: kOptionAutoRotation, value: value ? 'Y' : '');
+        setState(() {});
+      },
+    ));
+
     final disabledSettings = bind.isDisableSettings();
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
-    final settings = SettingsList(
+    final settings = Obx(() {
+      final loggedIn = gFFI.userModel.userName.value.isNotEmpty;
+      return SettingsList(
+      platform: DevicePlatform.android,
+      lightTheme: uuSettingsThemeData(context),
+      darkTheme: uuSettingsThemeData(context),
+      contentPadding: const EdgeInsets.only(bottom: 24),
       sections: [
         customClientSection,
-        if (!bind.isDisableAccount())
-          SettingsSection(
-            title: Text(translate('Account')),
-            tiles: [
-              SettingsTile(
-                title: Obx(() => Text(gFFI.userModel.userName.value.isEmpty
-                    ? translate('Login')
-                    : '${translate('Logout')} (${gFFI.userModel.userName.value})')),
-                leading: Icon(Icons.person),
-                onPressed: (context) {
-                  if (gFFI.userModel.userName.value.isEmpty) {
-                    loginDialog();
-                  } else {
-                    logOutConfirmDialog();
-                  }
-                },
-              ),
-            ],
+        UuSettingsSection(title: Text(translate("Settings")), tiles: [
+          SettingsTile(
+            title: Text(uuT('Device name', '本机名称')),
+            leading: const Icon(Icons.badge_outlined),
+            trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+            onPressed: (context) => _renameLocalDevice(),
           ),
-        SettingsSection(title: Text(translate("Settings")), tiles: [
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
                 title: Text(translate('ID/Relay Server')),
@@ -806,6 +826,15 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               showThemeSettings(gFFI.dialogManager);
             },
           ),
+          SettingsTile(
+            title: Text(translate('Theme Customization')),
+            leading: Icon(Icons.palette),
+            trailing: Icon(Icons.arrow_forward_ios),
+            onPressed: (context) {
+              Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const ThemeSettingsPage()));
+            },
+          ),
           if (!bind.isDisableAccount())
             SettingsTile.switchTile(
               title: Text(translate('note-at-conn-end-tip')),
@@ -823,10 +852,21 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   _allowAskForNoteAtEndOfConnection = newValue;
                 });
               },
-            )
+            ),
+          if (!incomingOnly)
+            SettingsTile.switchTile(
+              title: Text(translate('keep-awake-during-outgoing-sessions-label')),
+              initialValue: _preventSleepWhileConnected,
+              onToggle: (v) async {
+                await mainSetLocalBoolOption(kOptionKeepAwakeDuringOutgoingSessions, v);
+                setState(() {
+                  _preventSleepWhileConnected = v;
+                });
+              },
+            ),
         ]),
         if (isAndroid)
-          SettingsSection(title: Text(translate('Hardware Codec')), tiles: [
+          UuSettingsSection(title: Text(translate('Hardware Codec')), tiles: [
             SettingsTile.switchTile(
               title: Text(translate('Enable hardware codec')),
               initialValue: _enableHardwareCodec,
@@ -843,7 +883,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           ]),
         if (isAndroid)
-          SettingsSection(
+          UuSettingsSection(
             title: Text(translate("Recording")),
             tiles: [
               if (!outgoingOnly)
@@ -898,12 +938,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             !disabledSettings &&
             !outgoingOnly &&
             !hideSecuritySettings)
-          SettingsSection(title: Text('2FA'), tiles: tfaTiles),
+          UuSettingsSection(title: Text('2FA'), tiles: tfaTiles),
         if (isAndroid &&
             !disabledSettings &&
             !outgoingOnly &&
             !hideSecuritySettings)
-          SettingsSection(
+          UuSettingsSection(
             title: Text(translate("Share screen")),
             tiles: shareScreenTiles,
           ),
@@ -912,53 +952,190 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             !disabledSettings &&
             !outgoingOnly &&
             !hideSecuritySettings)
-          SettingsSection(
+          UuSettingsSection(
             title: Text(translate("Enhancements")),
             tiles: enhancementsTiles,
           ),
-        SettingsSection(
-          title: Text(translate("About")),
+        UuSettingsSection(
           tiles: [
             SettingsTile(
-                onPressed: (context) async {
-                  await launchUrl(Uri.parse(url));
-                },
-                title: Text(translate("Version: ") + version),
-                value: Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text('rustdesk.com',
-                      style: TextStyle(
-                        decoration: TextDecoration.underline,
-                      )),
-                ),
-                leading: Icon(Icons.info)),
-            SettingsTile(
-                title: Text(translate("Build Date")),
-                value: Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text(_buildDate),
-                ),
-                leading: Icon(Icons.query_builder)),
-            if (isAndroid)
-              SettingsTile(
-                  onPressed: (context) => onCopyFingerprint(_fingerprint),
-                  title: Text(translate("Fingerprint")),
-                  value: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 8),
-                    child: Text(_fingerprint),
+              title: Text(translate("About")),
+              leading: const Icon(Icons.info_outline),
+              trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+              onPressed: (context) {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => _AboutPage(
+                      buildDate: _buildDate,
+                      fingerprint: _fingerprint,
+                    ),
                   ),
-                  leading: Icon(Icons.fingerprint)),
-            SettingsTile(
-              title: Text(translate("Privacy Statement")),
-              onPressed: (context) =>
-                  launchUrlString('https://rustdesk.com/privacy.html'),
-              leading: Icon(Icons.privacy_tip),
-            )
+                );
+              },
+            ),
           ],
         ),
+        // 退出登录：最底部的红色按钮（顶部头像区只负责登录）
+        if (!bind.isDisableAccount() && loggedIn)
+          CustomSettingsSection(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+              child: SizedBox(
+                width: double.infinity,
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    backgroundColor: UuMobileColors.danger,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  onPressed: () => logOutConfirmDialog(),
+                  child: Text(
+                    uuT('Log out', '退出登录'),
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+      );
+    });
+    if (isAndroid) {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: _buildUuProfileHeader(context),
+          ),
+          Expanded(
+            child: MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(0.84)),
+              child: SettingsTheme(
+                platform: DevicePlatform.android,
+                themeData: SettingsThemeData(
+                  settingsListBackground: UuMobileColors.bg(context),
+                  settingsSectionBackground: UuMobileColors.surface(context),
+                  tileHighlightColor: UuMobileColors.primaryTint,
+                  dividerColor: UuMobileColors.border(context),
+                  titleTextColor: UuMobileColors.textSecondary(context),
+                  settingsTileTextColor: UuMobileColors.text(context),
+                  leadingIconsColor: UuMobileColors.primary,
+                  trailingTextColor: UuMobileColors.textMuted(context),
+                  tileDescriptionTextColor: UuMobileColors.textMuted(context),
+                ),
+                child: settings,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    return settings;
+  }
+
+  /// 修改本机名称：同时更新本地别名和账号地址簿里的这条记录
+  Future<void> _renameLocalDevice() async {
+    final myId = await bind.mainGetMyId();
+    if (myId.isEmpty) return;
+    final stored = await bind.mainGetPeerOption(id: myId, key: 'alias');
+    final oldName = stored.isNotEmpty ? stored : myId;
+    renameDialog(
+      oldName: oldName,
+      onSubmit: (String newName) async {
+        final name = newName.trim();
+        if (name.isEmpty || name == oldName) return;
+        try {
+          if (gFFI.userModel.isLogin) {
+            await gFFI.abModel.changeAlias(id: myId, alias: name);
+          }
+        } catch (e) {
+          debugPrint('changeAlias failed: $e');
+        }
+        await bind.mainSetPeerAlias(id: myId, alias: name);
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
+  Widget _buildUuProfileHeader(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          // 头像 + 名称 + ID 整块就是账户入口：未登录时点它登录，登出在最底部
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              if (gFFI.userModel.userName.value.isEmpty) {
+                loginDialog();
+              }
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Container(
+                    width: 64,
+                    height: 64,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: UuMobileColors.primary,
+                    ),
+                    child: const Icon(Icons.person_rounded,
+                        color: Colors.white, size: 38),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Obx(() => Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              gFFI.userModel.userName.value.isEmpty
+                                  ? uuT('Not signed in', '未登录')
+                                  : gFFI.userModel.userName.value,
+                              style: TextStyle(
+                                color: UuMobileColors.text(context),
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            FutureBuilder<String>(
+                              future: bind.mainGetMyId(),
+                              builder: (context, snapshot) {
+                                final id = snapshot.data ?? '';
+                                return Text(
+                                  id.isEmpty
+                                      ? uuT('Account and devices', '账号与设备')
+                                      : 'ID: $id',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: UuMobileColors.textSecondary(context),
+                                    fontSize: 12,
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        )),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        ScanButton(),
       ],
     );
-    return settings;
   }
 
   Future<bool> canStartOnBoot() async {
@@ -973,7 +1150,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   }
 
   defaultDisplaySection() {
-    return SettingsSection(
+    return UuSettingsSection(
       title: Text(translate("Display Settings")),
       tiles: [
         SettingsTile(
@@ -1128,13 +1305,14 @@ class __DisplayPageState extends State<_DisplayPage> {
         centerTitle: true,
       ),
       body: SettingsList(sections: [
-        SettingsSection(
+        UuSettingsSection(
           tiles: [
             _getPopupDialogRadioEntry(
               title: 'Default View Style',
               list: [
                 _RadioEntry('Scale original', kRemoteViewStyleOriginal),
-                _RadioEntry('Scale adaptive', kRemoteViewStyleAdaptive)
+                _RadioEntry('Scale adaptive', kRemoteViewStyleAdaptive),
+                _RadioEntry('Scale native', kRemoteViewStyleNative)
               ],
               getter: () =>
                   bind.mainGetUserDefaultOption(key: kOptionViewStyle),
@@ -1185,7 +1363,7 @@ class __DisplayPageState extends State<_DisplayPage> {
             ),
           ],
         ),
-        SettingsSection(
+        UuSettingsSection(
           title: Text(translate('Other Default Options')),
           tiles:
               otherDefaultSettings().map((e) => otherRow(e.$1, e.$2)).toList(),
@@ -1325,4 +1503,101 @@ SettingsTile _getPopupDialogRadioEntry({
       child: Obx(() => Text(translate(valueText.value))),
     ),
   );
+}
+
+/// 「我」页和二级页共用的 settings_ui 主题（跟随 UU 配色）
+SettingsThemeData uuSettingsThemeData(BuildContext context) {
+  return SettingsThemeData(
+    settingsListBackground: UuMobileColors.bg(context),
+    settingsSectionBackground: UuMobileColors.surface(context),
+    tileHighlightColor: UuMobileColors.primaryTint,
+    dividerColor: UuMobileColors.border(context),
+    titleTextColor: UuMobileColors.textSecondary(context),
+    settingsTileTextColor: UuMobileColors.text(context),
+    leadingIconsColor: UuMobileColors.primary,
+    trailingTextColor: UuMobileColors.textMuted(context),
+    tileDescriptionTextColor: UuMobileColors.textMuted(context),
+  );
+}
+
+/// 关于：版本 / 构建日期 / 指纹 / 隐私声明
+class _AboutPage extends StatelessWidget {
+  const _AboutPage({required this.buildDate, required this.fingerprint});
+
+  final String buildDate;
+  final String fingerprint;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          onPressed: () => Navigator.pop(context),
+          icon: const Icon(Icons.arrow_back_ios),
+        ),
+        title: Text(translate('About')),
+        centerTitle: true,
+      ),
+      body: MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: const TextScaler.linear(0.84)),
+        child: SettingsTheme(
+          platform: DevicePlatform.android,
+          themeData: uuSettingsThemeData(context),
+          child: SettingsList(
+            platform: DevicePlatform.android,
+            lightTheme: uuSettingsThemeData(context),
+            darkTheme: uuSettingsThemeData(context),
+            contentPadding: const EdgeInsets.only(top: 4, bottom: 24),
+            sections: [
+              UuSettingsSection(
+                tiles: [
+                  SettingsTile(
+                    onPressed: (context) async {
+                      await launchUrl(Uri.parse(url));
+                    },
+                    title: Text(translate('Version: ') + version),
+                    value: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'rustdesk.com',
+                        style: const TextStyle(
+                          decoration: TextDecoration.underline,
+                        ),
+                      ),
+                    ),
+                    leading: const Icon(Icons.info),
+                  ),
+                  SettingsTile(
+                    title: Text(translate('Build Date')),
+                    value: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(buildDate),
+                    ),
+                    leading: const Icon(Icons.query_builder),
+                  ),
+                  if (isAndroid)
+                    SettingsTile(
+                      onPressed: (context) => onCopyFingerprint(fingerprint),
+                      title: Text(translate('Fingerprint')),
+                      value: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(fingerprint),
+                      ),
+                      leading: const Icon(Icons.fingerprint),
+                    ),
+                  SettingsTile(
+                    title: Text(translate('Privacy Statement')),
+                    onPressed: (context) => launchUrlString(
+                        'https://rustdesk.com/privacy.html'),
+                    leading: const Icon(Icons.privacy_tip),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

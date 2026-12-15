@@ -299,7 +299,7 @@ Version: %s
 Architecture: %s
 Maintainer: rustdesk <info@rustdesk.com>
 Homepage: https://rustdesk.com
-Depends: libgtk-3-0, libxcb-randr0, libxdo3, libxfixes3, libxcb-shape0, libxcb-xfixes0, libasound2, libsystemd0, curl, libva2, libva-drm2, libva-x11-2, libgstreamer-plugins-base1.0-0, libpam0g, gstreamer1.0-pipewire%s
+Depends: libgtk-3-0, libxcb-randr0, libxdo3 | libxdo4, libxfixes3, libxcb-shape0, libxcb-xfixes0, libasound2, libsystemd0, curl, libva2, libva-drm2, libva-x11-2, libgstreamer-plugins-base1.0-0, libpam0g, gstreamer1.0-pipewire, evdi-dkms, libevdi1%s
 Recommends: libayatana-appindicator3-1
 Description: A remote control software.
 
@@ -321,44 +321,52 @@ def build_flutter_deb(version, features):
         ffi_bindgen_function_refactor()
     os.chdir('flutter')
     system2('flutter build linux --release')
-    system2('mkdir -p tmpdeb/usr/bin/')
-    system2('mkdir -p tmpdeb/usr/share/rustdesk')
-    system2('mkdir -p tmpdeb/etc/rustdesk/')
-    system2('mkdir -p tmpdeb/etc/pam.d/')
-    system2('mkdir -p tmpdeb/usr/share/rustdesk/files/systemd/')
-    system2('mkdir -p tmpdeb/usr/share/icons/hicolor/256x256/apps/')
-    system2('mkdir -p tmpdeb/usr/share/icons/hicolor/scalable/apps/')
-    system2('mkdir -p tmpdeb/usr/share/applications/')
-    system2('mkdir -p tmpdeb/usr/share/polkit-1/actions')
-    system2('rm tmpdeb/usr/bin/rustdesk || true')
+    # Build deb in /tmp to avoid NTFS permission issues with dpkg-deb
+    tmpdeb = '/tmp/tmpdeb-rustdesk'
+    system2(f'/bin/rm -rf {tmpdeb}')
+    system2(f'mkdir -p {tmpdeb}/usr/bin/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/rustdesk')
+    system2(f'mkdir -p {tmpdeb}/etc/rustdesk/')
+    system2(f'mkdir -p {tmpdeb}/etc/pam.d/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/rustdesk/files/systemd/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/icons/hicolor/256x256/apps/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/icons/hicolor/scalable/apps/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/applications/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/polkit-1/actions')
+    system2(f'rm {tmpdeb}/usr/bin/rustdesk || true')
     system2(
-        f'cp -r {flutter_build_dir}/* tmpdeb/usr/share/rustdesk/')
+        f'cp -r {flutter_build_dir}/* {tmpdeb}/usr/share/rustdesk/')
     system2(
-        'cp ../res/rustdesk.service tmpdeb/usr/share/rustdesk/files/systemd/')
+        f'cp ../res/rustdesk.service {tmpdeb}/usr/share/rustdesk/files/systemd/')
     system2(
-        'cp ../res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/rustdesk.png')
+        f'cp ../res/128x128@2x.png {tmpdeb}/usr/share/icons/hicolor/256x256/apps/rustdesk.png')
     system2(
-        'cp ../res/scalable.svg tmpdeb/usr/share/icons/hicolor/scalable/apps/rustdesk.svg')
+        f'cp ../res/scalable.svg {tmpdeb}/usr/share/icons/hicolor/scalable/apps/rustdesk.svg')
     system2(
-        'cp ../res/rustdesk.desktop tmpdeb/usr/share/applications/rustdesk.desktop')
+        f'cp ../res/rustdesk.desktop {tmpdeb}/usr/share/applications/rustdesk.desktop')
     system2(
-        'cp ../res/rustdesk-link.desktop tmpdeb/usr/share/applications/rustdesk-link.desktop')
+        f'cp ../res/rustdesk-link.desktop {tmpdeb}/usr/share/applications/rustdesk-link.desktop')
     system2(
-        'cp ../res/startwm.sh tmpdeb/etc/rustdesk/')
+        f'cp ../res/startwm.sh {tmpdeb}/etc/rustdesk/')
     system2(
-        'cp ../res/xorg.conf tmpdeb/etc/rustdesk/')
+        f'cp ../res/xorg.conf {tmpdeb}/etc/rustdesk/')
     system2(
-        'cp ../res/pam.d/rustdesk.debian tmpdeb/etc/pam.d/rustdesk')
+        f'cp ../res/pam.d/rustdesk.debian {tmpdeb}/etc/pam.d/rustdesk')
     system2(
-        "echo \"#!/bin/sh\" >> tmpdeb/usr/share/rustdesk/files/polkit && chmod a+x tmpdeb/usr/share/rustdesk/files/polkit")
+        f"echo \"#!/bin/sh\" >> {tmpdeb}/usr/share/rustdesk/files/polkit && chmod a+x {tmpdeb}/usr/share/rustdesk/files/polkit")
 
-    system2('mkdir -p tmpdeb/DEBIAN')
+    system2(f'mkdir -p {tmpdeb}/DEBIAN')
     generate_control_file(version)
-    system2('cp -a ../res/DEBIAN/* tmpdeb/DEBIAN/')
-    md5_file_folder("tmpdeb/")
-    system2('dpkg-deb -b tmpdeb rustdesk.deb;')
+    system2(f'cp -a ../res/DEBIAN/* {tmpdeb}/DEBIAN/')
+    # Fix CRLF line endings from NTFS and permissions for dpkg-deb
+    system2(f'sed -i "s/\\r$//" {tmpdeb}/DEBIAN/*')
+    system2(f'chmod 0755 {tmpdeb}/DEBIAN')
+    system2(f'chmod 0644 {tmpdeb}/DEBIAN/control {tmpdeb}/DEBIAN/md5sums 2>/dev/null; true')
+    system2(f'chmod 0755 {tmpdeb}/DEBIAN/postinst {tmpdeb}/DEBIAN/postrm {tmpdeb}/DEBIAN/preinst {tmpdeb}/DEBIAN/prerm 2>/dev/null; true')
+    md5_file_folder(f"{tmpdeb}/")
+    system2(f'dpkg-deb -b {tmpdeb} rustdesk.deb;')
 
-    system2('/bin/rm -rf tmpdeb/')
+    system2(f'/bin/rm -rf {tmpdeb}')
     system2('/bin/rm -rf ../res/DEBIAN/control')
     os.rename('rustdesk.deb', '../rustdesk-%s.deb' % version)
     os.chdir("..")
@@ -392,6 +400,11 @@ def build_deb_from_folder(version, binary_folder):
     system2('mkdir -p tmpdeb/DEBIAN')
     generate_control_file(version)
     system2('cp -a ../res/DEBIAN/* tmpdeb/DEBIAN/')
+    # Fix CRLF line endings from NTFS and permissions for dpkg-deb
+    system2('sed -i "s/\\r$//" tmpdeb/DEBIAN/*')
+    system2('chmod 0755 tmpdeb/DEBIAN')
+    system2('chmod 0644 tmpdeb/DEBIAN/control tmpdeb/DEBIAN/md5sums 2>/dev/null; true')
+    system2('chmod 0755 tmpdeb/DEBIAN/postinst tmpdeb/DEBIAN/postrm tmpdeb/DEBIAN/preinst tmpdeb/DEBIAN/prerm 2>/dev/null; true')
     md5_file_folder("tmpdeb/")
     system2('dpkg-deb -b tmpdeb rustdesk.deb;')
 
@@ -428,7 +441,38 @@ def build_flutter_arch_manjaro(version, features):
     system2('flutter build linux --release')
     system2(f'strip {flutter_build_dir}/lib/librustdesk.so')
     os.chdir('../res')
-    system2('HBB=`pwd`/.. FLUTTER=1 makepkg -f')
+    system2('HBB=`pwd`/.. FLUTTER=1 makepkg -f --nodeps')
+
+
+def copy_windows_idd_payload():
+    """把虚拟显示器驱动拷进 Flutter 产物目录。
+
+    为什么必须做：CI 走的也是这个路径。少了这一步，打出来的安装包里
+    只有 librustdesk.dll，没有 RustDeskIddDriver/，
+    超级屏菜单永远出不来（showSuperScreenMenu 要求 isInstalled && isRustDeskIdd）。
+    源文件放在 res/windows/，是仓库里唯一一份可信源。
+    """
+    src = 'res/windows'
+    if not os.path.isdir(src):
+        print(f'[warn] {src} not found, skip IDD payload')
+        return
+    os.makedirs(flutter_build_dir_2, exist_ok=True)
+    # 证书放根目录（install_virtual_display_driver 会从这里读）
+    for name in ('RustDeskIddDriver.cer',):
+        s = os.path.join(src, name)
+        if os.path.isfile(s):
+            shutil.copy2(s, flutter_build_dir_2)
+            print(f'copied {name}')
+        else:
+            print(f'[warn] missing {s}')
+    # 驱动目录整体拷过去
+    d = os.path.join(src, 'RustDeskIddDriver')
+    if os.path.isdir(d):
+        dst = os.path.join(flutter_build_dir_2, 'RustDeskIddDriver')
+        if os.path.isdir(dst):
+            shutil.rmtree(dst)
+        shutil.copytree(d, dst)
+        print('copied RustDeskIddDriver/')
 
 
 def build_flutter_windows(version, features, skip_portable_pack):
@@ -442,6 +486,7 @@ def build_flutter_windows(version, features, skip_portable_pack):
     os.chdir('..')
     shutil.copy2('target/release/deps/dylib_virtual_display.dll',
                  flutter_build_dir_2)
+    copy_windows_idd_payload()
     if skip_portable_pack:
         return
     os.chdir('libs/portable')
@@ -523,7 +568,7 @@ def main():
             system2('git checkout src/ui/common.tis')
             system2('strip target/release/rustdesk')
             system2('ln -s res/pacman_install && ln -s res/PKGBUILD')
-            system2('HBB=`pwd` makepkg -f')
+            system2('HBB=`pwd` makepkg -f --nodeps')
         system2('mv rustdesk-%s-0-x86_64.pkg.tar.zst rustdesk-%s-manjaro-arch.pkg.tar.zst' % (
             version, version))
         # pacman -U ./rustdesk.pkg.tar.zst
@@ -631,16 +676,16 @@ def main():
                 os.rename('rustdesk.deb', 'rustdesk-%s.deb' % version)
 
 
-def md5_file(fn):
-    md5 = hashlib.md5(open('tmpdeb/' + fn, 'rb').read()).hexdigest()
-    system2('echo "%s  /%s" >> tmpdeb/DEBIAN/md5sums' % (md5, fn))
+def md5_file(base_dir, fn):
+    md5 = hashlib.md5(open(os.path.join(base_dir, fn), 'rb').read()).hexdigest()
+    system2('echo "%s  /%s" >> %s/DEBIAN/md5sums' % (md5, fn, base_dir))
 
 def md5_file_folder(base_dir):
     base_path = Path(base_dir)
     for file in base_path.rglob('*'):
         if file.is_file() and 'DEBIAN' not in file.parts:
             relative_path = file.relative_to(base_path)
-            md5_file(str(relative_path))
+            md5_file(base_dir, str(relative_path))
 
 
 if __name__ == "__main__":

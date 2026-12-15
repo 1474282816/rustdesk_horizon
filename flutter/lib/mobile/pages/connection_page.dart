@@ -1,9 +1,7 @@
 import 'dart:async';
 
-import 'package:auto_size_text_field/auto_size_text_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
-import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -13,10 +11,11 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import '../../common.dart';
 import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
-import '../../consts.dart';
+import '../../desktop/widgets/uu/uu_i18n.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import 'home_page.dart';
+import '../widgets/uu_mobile.dart';
 
 /// Connection page for connecting to a remote peer.
 class ConnectionPage extends StatefulWidget implements PageShape {
@@ -80,26 +79,35 @@ class _ConnectionPageState extends State<ConnectionPage> {
   @override
   Widget build(BuildContext context) {
     Provider.of<FfiModel>(context);
-    return CustomScrollView(
-      slivers: [
-        SliverList(
-            delegate: SliverChildListDelegate([
-          if (!bind.isCustomClient() && !isIOS)
-            Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
-          _buildRemoteIDTextField(),
-        ])),
-        SliverFillRemaining(
-          hasScrollBody: true,
-          child: PeerTabPage(),
-        )
-      ],
-    ).marginOnly(top: 2, left: 10, right: 10);
+    return Container(
+      color: UuMobileColors.bg(context),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              if (!bind.isCustomClient() && !isIOS) ...[
+                Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
+                const SizedBox(height: 12),
+              ],
+              _buildRemoteIDTextField(),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   /// Callback for the connect button.
   /// Connects to the selected peer.
   void onConnect() {
     var id = _idController.id;
+    if (id.trim().isEmpty) {
+      showToast(translate('Please enter the remote ID'));
+      _idFocusNode.requestFocus();
+      return;
+    }
     connect(context, id);
   }
 
@@ -136,32 +144,45 @@ class _ConnectionPageState extends State<ConnectionPage> {
               await launchUrl(Uri.parse(url));
             },
             child: Container(
-                alignment: AlignmentDirectional.center,
-                width: double.infinity,
-                color: Colors.pinkAccent,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(translate('Download new version'),
-                    style: const TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.bold))));
+              width: double.infinity,
+              padding:
+                  const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
+              decoration: BoxDecoration(
+                color: UuMobileColors.primaryTint,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: UuMobileColors.primary.withOpacity(0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.system_update_rounded,
+                      color: UuMobileColors.primary, size: 18),
+                  const SizedBox(width: 8),
+                  Text(translate('Download new version'),
+                      style: const TextStyle(
+                          color: UuMobileColors.primary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ));
   }
 
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField() {
     final w = SizedBox(
-      height: 84,
+      height: 52,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+        padding: EdgeInsets.zero,
         child: Ink(
-          decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
-            borderRadius: BorderRadius.all(Radius.circular(13)),
-          ),
+          decoration: const BoxDecoration(color: Colors.transparent),
           child: Row(
             children: <Widget>[
               Expanded(
                 child: Container(
-                  padding: const EdgeInsets.only(left: 16, right: 16),
+                  padding: const EdgeInsets.only(left: 2, right: 8),
                   child: RawAutocomplete<Peer>(
                     optionsBuilder: (TextEditingValue textEditingValue) {
                       if (textEditingValue.text == '') {
@@ -218,38 +239,37 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         VoidCallback onFieldSubmitted) {
                       updateTextAndPreserveSelection(
                           fieldTextEditingController, _idController.text);
-                      return AutoSizeTextField(
+                      return TextField(
                         controller: fieldTextEditingController,
                         focusNode: fieldFocusNode,
-                        minFontSize: 18,
                         autocorrect: false,
                         enableSuggestions: false,
                         keyboardType: TextInputType.visiblePassword,
-                        // keyboardType: TextInputType.number,
                         onChanged: (String text) {
                           _idController.id = text;
                         },
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontFamily: 'WorkSans',
-                          fontWeight: FontWeight.bold,
-                          fontSize: 30,
-                          color: MyTheme.idColor,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 18,
+                          color: UuMobileColors.text(context),
                         ),
+                        textAlignVertical: TextAlignVertical.center,
                         decoration: InputDecoration(
-                          labelText: translate('Remote ID'),
-                          // hintText: 'Enter your remote ID',
+                          hintText:
+                              uuT('Please enter device ID', '请输入设备 ID'),
+                          hintStyle: TextStyle(
+                            color: UuMobileColors.textMuted(context),
+                            fontSize: 16,
+                          ),
+                          isCollapsed: true,
+                          contentPadding: EdgeInsets.zero,
                           border: InputBorder.none,
-                          helperStyle: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                            color: MyTheme.darkGray,
-                          ),
-                          labelStyle: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 16,
-                            letterSpacing: 0.2,
-                            color: MyTheme.darkGray,
-                          ),
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          errorBorder: InputBorder.none,
+                          focusedErrorBorder: InputBorder.none,
                         ),
                         inputFormatters: [IDTextInputFormatter()],
                         onSubmitted: (_) {
@@ -331,31 +351,154 @@ class _ConnectionPageState extends State<ConnectionPage> {
                             _idController.clear();
                           });
                         },
-                        icon: Icon(Icons.clear, color: MyTheme.darkGray)),
+                        icon: Icon(Icons.clear,
+                            color: UuMobileColors.textMuted(context))),
                   )),
-              SizedBox(
-                width: 60,
-                height: 60,
-                child: IconButton(
-                  icon: const Icon(Icons.arrow_forward,
-                      color: MyTheme.darkGray, size: 45),
-                  onPressed: onConnect,
+            ],
+          ),
+        ),
+      ),
+    );
+    return Align(
+      alignment: Alignment.topCenter,
+      child: Container(
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: UuMobileColors.surface(context),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                uuT('Remote partner device', '远控伙伴设备'),
+                style: TextStyle(
+                  color: UuMobileColors.text(context),
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
                 ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                uuT(
+                    'Start remote control with the partner device ID and verification code',
+                    '通过其他设备的【设备 ID】及【设备验证码】启动远程控制'),
+                style: TextStyle(
+                  color: UuMobileColors.textSecondary(context),
+                  fontSize: 14,
+                  height: 1.5,
+                ),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                uuT('Partner device ID', '伙伴的设备 ID'),
+                style: TextStyle(
+                  color: UuMobileColors.text(context),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                height: 52,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: UuMobileColors.surface2(context),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: w,
+              ),
+              const SizedBox(height: 16),
+              Obx(() => UuPrimaryButton(
+                    label: uuT('Start remote control', '开始远控'),
+                    onPressed: onConnect,
+                    height: 52,
+                    radius: 10,
+                    muted: _idEmpty.value,
+                  )),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  TextButton(
+                    onPressed: () => _showPeersSheet(
+                        0, uuT('Recent connections', '最近连接')),
+                    child: Text(uuT('Recent connections', '最近连接')),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 14,
+                    color: UuMobileColors.border(context),
+                  ),
+                  TextButton(
+                    onPressed: () =>
+                        _showPeersSheet(1, uuT('Favorite devices', '收藏设备')),
+                    child: Text(uuT('Favorite devices', '收藏设备')),
+                  ),
+                ],
               ),
             ],
           ),
         ),
       ),
     );
-    final child = Column(children: [
-      if (isWebDesktop)
-        getConnectionPageTitle(context, true)
-            .marginOnly(bottom: 10, top: 15, left: 12),
-      w
-    ]);
-    return Align(
-        alignment: Alignment.topCenter,
-        child: Container(constraints: kMobilePageConstraints, child: child));
+  }
+
+  void _showPeersSheet(int tab, String title) {
+    gFFI.peerTabModel.setCurrentTab(tab);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        return Container(
+          height: MediaQuery.of(sheetContext).size.height * 0.75,
+          decoration: BoxDecoration(
+            color: UuMobileColors.surface(sheetContext),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(top: 8, bottom: 8),
+                  decoration: BoxDecoration(
+                    color: UuMobileColors.border(sheetContext),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 12, 6),
+                  child: Row(
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          color: UuMobileColors.text(sheetContext),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        icon: Icon(Icons.close_rounded,
+                            color: UuMobileColors.textMuted(sheetContext)),
+                      ),
+                    ],
+                  ),
+                ),
+                const Expanded(child: PeerTabPage()),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override

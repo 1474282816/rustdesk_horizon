@@ -1677,6 +1677,15 @@ pub fn main_get_software_update_url() {
     crate::common::check_software_update();
 }
 
+/// 手动检查更新（设置页按钮）。
+///
+/// 只负责发起，结果通过 `check_software_update_finish` 事件回传
+/// （status: update / latest / error）。检查要连多个更新源，国内直连
+/// GitHub 常超时，同步返回会把 UI 冻住十几秒。
+pub fn main_check_update_manual() {
+    crate::common::check_software_update_manual();
+}
+
 pub fn main_get_home_dir() -> String {
     fs::get_home_as_string()
 }
@@ -2759,6 +2768,11 @@ pub fn main_get_common(key: String) -> String {
             None => "",
         }
         .to_string();
+    } else if key == "has-gnome-shortcuts-inhibitor-permission" {
+        #[cfg(target_os = "linux")]
+        return crate::platform::linux::has_gnome_shortcuts_inhibitor_permission().to_string();
+        #[cfg(not(target_os = "linux"))]
+        return false.to_string();
     } else {
         if key.starts_with("download-data-") {
             let id = key.replace("download-data-", "");
@@ -2770,10 +2784,14 @@ pub fn main_get_common(key: String) -> String {
             }
         } else if key.starts_with("download-file-") {
             let _version = key.replace("download-file-", "");
+            // release 页 URL 最后一段是 tag（v1.0.1），但资产名不带 v
+            // （fulldesk-1.0.1-x86_64.msi）。这里必须剥掉前缀，否则拼出来的
+            // 下载地址 404。前缀也要和 CI 的实际命名对齐：fulldesk- 不是 rustdesk-。
+            let _version = _version.trim_start_matches('v');
             #[cfg(target_os = "windows")]
             return match crate::platform::windows::is_msi_installed() {
-                Ok(true) => format!("rustdesk-{_version}-x86_64.msi"),
-                Ok(false) => format!("rustdesk-{_version}-x86_64.exe"),
+                Ok(true) => format!("fulldesk-{_version}-x86_64.msi"),
+                Ok(false) => format!("fulldesk-{_version}-x86_64.exe"),
                 Err(e) => {
                     log::error!("Failed to check if is msi: {}", e);
                     format!("error:update-failed-check-msi-tip")
@@ -2782,9 +2800,9 @@ pub fn main_get_common(key: String) -> String {
             #[cfg(target_os = "macos")]
             {
                 return if cfg!(target_arch = "x86_64") {
-                    format!("rustdesk-{_version}-x86_64.dmg")
+                    format!("fulldesk-{_version}-x86_64.dmg")
                 } else if cfg!(target_arch = "aarch64") {
-                    format!("rustdesk-{_version}-aarch64.dmg")
+                    format!("fulldesk-{_version}-aarch64.dmg")
                 } else {
                     "error:unsupported".to_owned()
                 };
@@ -2844,8 +2862,12 @@ pub fn main_set_common(_key: String, _value: String) {
             let event_key = "download-new-version".to_owned();
             let data = if let Some(download_file) = get_download_file_from_url(&download_url) {
                 std::fs::remove_file(&download_file).ok();
-                match crate::hbbs_http::downloader::download_file(
-                    download_url,
+                // 必须带上镜像候选：GitHub 直连在国内经常 HEAD 通、数据传到
+                // 几十 KB 就被掐，单源会让下载条永远停在零点几且不报错。
+                // 候选顺序和检查更新那条路径共用同一份配置。
+                let candidates = crate::updater::download_url_candidates(&download_url);
+                match crate::hbbs_http::downloader::download_file_with_candidates(
+                    candidates,
                     Some(PathBuf::from(download_file)),
                     Some(Duration::from_secs(3)),
                 ) {
@@ -2919,6 +2941,29 @@ pub fn main_set_common(_key: String, _value: String) {
         crate::hbbs_http::downloader::remove(&_value);
     } else if _key == "cancel-downloader" {
         crate::hbbs_http::downloader::cancel(&_value);
+    }
+
+    #[cfg(target_os = "linux")]
+    if _key == "clear-gnome-shortcuts-inhibitor-permission" {
+        std::thread::spawn(move || {
+            let (success, msg) =
+                match crate::platform::linux::clear_gnome_shortcuts_inhibitor_permission() {
+                    Ok(_) => (true, "".to_owned()),
+                    Err(e) => (false, e.to_string()),
+                };
+            let data = HashMap::from([
+                (
+                    "name",
+                    serde_json::json!("clear-gnome-shortcuts-inhibitor-permission-res"),
+                ),
+                ("success", serde_json::json!(success)),
+                ("msg", serde_json::json!(msg)),
+            ]);
+            let _res = flutter::push_global_event(
+                flutter::APP_TYPE_MAIN,
+                serde_json::ser::to_string(&data).unwrap_or("".to_owned()),
+            );
+        });
     }
 }
 

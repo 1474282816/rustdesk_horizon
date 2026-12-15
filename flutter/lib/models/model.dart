@@ -120,6 +120,7 @@ class FfiModel with ChangeNotifier {
   late VirtualMouseMode virtualMouseMode;
   Timer? _timer;
   var _reconnects = 1;
+  DateTime? _offlineReconnectStartTime;
   bool _viewOnly = false;
   bool _showMyCursor = false;
   WeakReference<FFI> parent;
@@ -475,6 +476,11 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'exit_relative_mouse_mode') {
         // Handle exit shortcut from rdev grab loop (Ctrl+Alt on Win/Linux, Cmd+G on macOS)
         parent.target?.inputModel.exitRelativeMouseModeWithKeyRelease();
+      } else if (name == 'open_keyboard') {
+        if (isMobile &&
+            bind.mainGetLocalOption(key: kOptionAutoOpenKeyboard) == 'Y') {
+          parent.target?.openKeyboardCallback?.call();
+        }
       } else {
         debugPrint('Event is not handled in the fixed branch: $name');
       }
@@ -783,7 +789,8 @@ class FfiModel with ChangeNotifier {
     }
   }
 
-  Future<void> updateCurDisplay(SessionID sessionId, {updateCursorPos = false}) async {
+  Future<void> updateCurDisplay(SessionID sessionId,
+      {updateCursorPos = false}) async {
     final newRect = displaysRect();
     if (newRect == null) {
       return;
@@ -939,9 +946,44 @@ class FfiModel with ChangeNotifier {
       showPrivacyFailedDialog(
           sessionId, type, title, text, link, hasRetry, dialogManager);
     } else {
-      final hasRetry = evt['hasRetry'] == 'true';
+      var hasRetry = evt['hasRetry'] == 'true';
+      if (!hasRetry) {
+        hasRetry = shouldAutoRetryOnOffline(type, title, text);
+      }
       showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager);
     }
+  }
+
+  /// Auto-retry check for "Remote desktop is offline" error.
+  /// returns true to auto-retry, false otherwise.
+  bool shouldAutoRetryOnOffline(
+    String type,
+    String title,
+    String text,
+  ) {
+    if (type == 'error' &&
+        title == 'Connection Error' &&
+        text == 'Remote desktop is offline' &&
+        _pi.isSet.isTrue) {
+      // Auto retry for ~30s (server's peer offline threshold) when controlled peer's account changes
+      // (e.g., signout, switch user, login into OS) causes temporary offline via websocket/tcp connection.
+      // The actual wait may exceed 30s (e.g., 20s elapsed + 16s next retry = 36s), which is acceptable
+      // since the controlled side reconnects quickly after account changes.
+      // Uses time-based check instead of _reconnects count because user can manually retry.
+      // https://github.com/rustdesk/rustdesk/discussions/14048
+      if (_offlineReconnectStartTime == null) {
+        // First offline, record time and start retry
+        _offlineReconnectStartTime = DateTime.now();
+        return true;
+      } else {
+        final elapsed =
+            DateTime.now().difference(_offlineReconnectStartTime!).inSeconds;
+        if (elapsed < 30) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   handleToast(Map<String, dynamic> evt, SessionID sessionId, String peerId) {
@@ -1001,6 +1043,7 @@ class FfiModel with ChangeNotifier {
       _reconnects *= 2;
     } else {
       _reconnects = 1;
+      _offlineReconnectStartTime = null;
     }
   }
 
@@ -1291,6 +1334,9 @@ class FfiModel with ChangeNotifier {
       final optLocal = bind.mainGetLocalOption(key: kOptionTouchMode);
       if (optLocal != '') {
         _touchMode = optLocal == 'Y';
+      } else if (isMobile) {
+        // Default to touch mode on mobile devices
+        _touchMode = true;
       } else {
         final optSession = await bind.sessionGetOption(
             sessionId: sessionId, arg: kOptionTouchMode);
@@ -1323,6 +1369,7 @@ class FfiModel with ChangeNotifier {
       }
       if (displays.isNotEmpty) {
         _reconnects = 1;
+        _offlineReconnectStartTime = null;
         waitForFirstImage.value = true;
         isRefreshing = false;
       }
@@ -1373,8 +1420,10 @@ class FfiModel with ChangeNotifier {
   checkDesktopKeyboardMode() async {
     if (isInputSourceFlutter) {
       // Local side, flutter keyboard input source
-      // Currently only map mode is supported, legacy mode is used for compatibility.
-      for (final mode in [kKeyMapMode, kKeyLegacyMode]) {
+      // Prefer Legacy mode: it sends logical key labels (layout-aware),
+      // so non-QWERTY layouts (AZERTY, QWERTZ, etc.) work correctly.
+      // Map mode sends physical USB HID codes which are always QWERTY.
+      for (final mode in [kKeyLegacyMode, kKeyMapMode]) {
         if (bind.sessionIsKeyboardModeSupported(
             sessionId: sessionId, mode: mode)) {
           await bind.sessionSetKeyboardMode(sessionId: sessionId, value: mode);
@@ -1391,7 +1440,8 @@ class FfiModel with ChangeNotifier {
       }
 
       // If current keyboard mode is not supported, change to another one.
-      for (final mode in [kKeyMapMode, kKeyTranslateMode, kKeyLegacyMode]) {
+      // Prefer Legacy for layout compatibility, then Translate, then Map.
+      for (final mode in [kKeyLegacyMode, kKeyTranslateMode, kKeyMapMode]) {
         if (bind.sessionIsKeyboardModeSupported(
             sessionId: sessionId, mode: mode)) {
           bind.sessionSetKeyboardMode(sessionId: sessionId, value: mode);
@@ -1595,6 +1645,7 @@ class FfiModel with ChangeNotifier {
     if (updateData.isEmpty) {
       _pi.platformAdditions.remove(kPlatformAdditionsRustDeskVirtualDisplays);
       _pi.platformAdditions.remove(kPlatformAdditionsAmyuniVirtualDisplays);
+      _pi.platformAdditions.remove(kPlatformAdditionsEvdiVirtualDisplays);
     } else {
       try {
         final updateJson = json.decode(updateData) as Map<String, dynamic>;
@@ -1608,6 +1659,9 @@ class FfiModel with ChangeNotifier {
         }
         if (!updateJson.containsKey(kPlatformAdditionsAmyuniVirtualDisplays)) {
           _pi.platformAdditions.remove(kPlatformAdditionsAmyuniVirtualDisplays);
+        }
+        if (!updateJson.containsKey(kPlatformAdditionsEvdiVirtualDisplays)) {
+          _pi.platformAdditions.remove(kPlatformAdditionsEvdiVirtualDisplays);
         }
       } catch (e) {
         debugPrint('Failed to decode platformAdditions $e');
@@ -1879,7 +1933,7 @@ class ImageModel with ChangeNotifier {
     final size = parent.target!.canvasModel.getSize();
     final xscale = size.width / _image!.width;
     final yscale = size.height / _image!.height;
-    return min(xscale, yscale) / 1.5;
+    return min(xscale, yscale);
   }
 
   updateUserTextureRender() {
@@ -2010,7 +2064,7 @@ class ViewStyle {
 
   double get scale {
     double s = 1.0;
-    if (style == kRemoteViewStyleAdaptive) {
+    if (style == kRemoteViewStyleAdaptive || style == kRemoteViewStyleNative) {
       if (width != 0 &&
           height != 0 &&
           displayWidth != 0 &&
@@ -2176,10 +2230,32 @@ class CanvasModel with ChangeNotifier {
     double w = size.width - leftToEdge - rightToEdge;
     double h = size.height - topToEdge - bottomToEdge;
     if (isMobile) {
+      // Account for horizontal safe area insets on both orientations.
+      w = w - mediaData.padding.left - mediaData.padding.right;
+      // Vertically, subtract the bottom keyboard inset (viewInsets.bottom) and any
+      // bottom overlay (e.g. key-help tools) so the canvas is not covered.
       h = h -
           mediaData.viewInsets.bottom -
           (parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ??
               0);
+      // Orientation-specific handling:
+      //  - Portrait: additionally subtract top padding (e.g. status bar / notch)
+      //  - Landscape: does not subtract mediaData.padding.top/bottom (home indicator auto-hides)
+      final isPortrait = size.height > size.width;
+      if (isPortrait) {
+        // In portrait mode, subtract the top safe-area padding (e.g. status bar / notch)
+        // so the remote image is not truncated, while keeping the bottom inset to avoid
+        // introducing unnecessary blank space around the canvas.
+        //
+        // iOS -> Android, portrait, adjust mode:
+        // h = h (no padding subtracted): top and bottom are truncated
+        //   https://github.com/user-attachments/assets/30ed4559-c27e-432b-847f-8fec23c9f998
+        // h = h - top - bottom: extra blank spaces appear
+        //   https://github.com/user-attachments/assets/12a98817-3b4e-43aa-be0f-4b03cf364b7e
+        // h = h - top (current): works fine
+        //   https://github.com/user-attachments/assets/95f047f2-7f47-4a36-8113-5023989a0c81
+        h = h - mediaData.padding.top;
+      }
     }
     return Size(w < 0 ? 0 : w, h < 0 ? 0 : h);
   }
@@ -2221,6 +2297,7 @@ class CanvasModel with ChangeNotifier {
     if (_lastViewStyle.style != viewStyle.style) {
       _resetScroll();
     }
+    final styleChanged = _lastViewStyle.style != viewStyle.style;
     _lastViewStyle = viewStyle;
     _scale = viewStyle.scale;
 
@@ -2385,6 +2462,9 @@ class CanvasModel with ChangeNotifier {
 
     _x += dxOffset;
     _y += dyOffset;
+    if (isMobile) {
+      _clampCanvasPosition();
+    }
     if (dxOffset != 0 || dyOffset != 0) {
       notifyListeners();
     }
@@ -2513,9 +2593,35 @@ class CanvasModel with ChangeNotifier {
     notifyListeners();
   }
 
+  // mobile only — clamp canvas so content edges never go past viewport edges
+  void _clampCanvasPosition() {
+    if (_size == Size.zero) return;
+    final scaledW = getDisplayWidth() * _scale;
+    final scaledH = getDisplayHeight() * _scale;
+
+    // Horizontal axis
+    if (scaledW <= _size.width) {
+      // Content fits: center it
+      _x = (_size.width - scaledW) / 2;
+    } else {
+      // Content overflows: clamp so no empty space on either side
+      // _x <= 0  (left edge of content at or past left edge of viewport)
+      // _x >= _size.width - scaledW  (right edge of content at or past right edge)
+      _x = _x.clamp(_size.width - scaledW, 0.0);
+    }
+
+    // Vertical axis
+    if (scaledH <= _size.height) {
+      _y = (_size.height - scaledH) / 2;
+    } else {
+      _y = _y.clamp(_size.height - scaledH, 0.0);
+    }
+  }
+
   panX(double dx) {
     _x += dx;
     if (isMobile) {
+      _clampCanvasPosition();
       isMobileCanvasChanged = true;
     }
     notifyListeners();
@@ -2533,6 +2639,7 @@ class CanvasModel with ChangeNotifier {
   panY(double dy) {
     _y += dy;
     if (isMobile) {
+      _clampCanvasPosition();
       isMobileCanvasChanged = true;
     }
     notifyListeners();
@@ -2555,6 +2662,7 @@ class CanvasModel with ChangeNotifier {
     // _y_2 = focalPoint.dy - adjust - (focalPoint.dy - _y_1 - adjust) / s1 * s2
     _y = focalPoint.dy - adjust - (focalPoint.dy - _y - adjust) / s * _scale;
     if (isMobile) {
+      _clampCanvasPosition();
       isMobileCanvasChanged = true;
     }
     notifyListeners();
@@ -2808,7 +2916,7 @@ class CursorModel with ChangeNotifier {
   double _displayOriginY = 0;
   DateTime? _firstUpdateMouseTime;
   Rect? _windowRect;
-  List<RemoteWindowCoords> _remoteWindowCoords = [];
+  final List<RemoteWindowCoords> _remoteWindowCoords = [];
   bool gotMouseControl = true;
   DateTime _lastPeerMouse = DateTime.now()
       .subtract(Duration(milliseconds: 3000 * kMouseControlTimeoutMSec));
@@ -3493,6 +3601,9 @@ class FFI {
   var connType = ConnType.defaultConn;
   var closed = false;
 
+  /// Callback for server-triggered keyboard open (auto-keyboard feature).
+  VoidCallback? openKeyboardCallback;
+
   /// dialogManager use late to ensure init after main page binding [globalKey]
   late final dialogManager = OverlayDialogManager();
 
@@ -3943,6 +4054,8 @@ class PeerInfo with ChangeNotifier {
 
   bool get isWayland => platformAdditions[kPlatformAdditionsIsWayland] == true;
   bool get isHeadless => platformAdditions[kPlatformAdditionsHeadless] == true;
+  /// 被控端是否接在 HDR 显示器上（当前仍按 SDR 采集）。
+  bool get isHdrSource => platformAdditions['hdr'] == true;
   bool get isInstalled =>
       platform != kPeerPlatformWindows ||
       platformAdditions[kPlatformAdditionsIsInstalled] == true;
@@ -3961,6 +4074,14 @@ class PeerInfo with ChangeNotifier {
       platformAdditions[kPlatformAdditionsIddImpl] == 'rustdesk_idd';
   bool get isAmyuniIdd =>
       platformAdditions[kPlatformAdditionsIddImpl] == 'amyuni_idd';
+  bool get isEvdi =>
+      platformAdditions[kPlatformAdditionsIddImpl] == 'evdi';
+  bool get isCgVirtual =>
+      platformAdditions[kPlatformAdditionsIddImpl] == 'cgvirtual';
+  int get evdiVirtualDisplayCount =>
+      platformAdditions[kPlatformAdditionsEvdiVirtualDisplays] ?? 0;
+  int get cgVirtualDisplayCount =>
+      platformAdditions['cgvirtual_displays'] ?? 0;
 
   Display? tryGetDisplay({int? display}) {
     if (displays.isEmpty) {

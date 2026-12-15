@@ -111,6 +111,12 @@ pub(super) fn is_inited() -> Option<Message> {
         None
     } else {
         if CAP_DISPLAY_INFO.read().unwrap().is_empty() {
+            // On GNOME with Mutter, RecordMonitor will handle capture automatically
+            // without any user dialog, so don't show the "select screen" message.
+            if scrap::wayland::mutter_capture::is_mutter_available() {
+                log::debug!("is_inited: CAP_DISPLAY_INFO empty but Mutter available, skipping dialog");
+                return None;
+            }
             let mut msg_out = Message::new();
             let res = MessageBox {
                 msgtype: "nook-nocancel-hasclose".to_owned(),
@@ -129,6 +135,7 @@ pub(super) fn is_inited() -> Option<Message> {
 
 pub(super) async fn check_init() -> ResultType<()> {
     if !is_x11() {
+        log::info!("wayland::check_init() démarré, CAP_DISPLAY_INFO vide? {}", CAP_DISPLAY_INFO.read().unwrap().is_empty());
         if CAP_DISPLAY_INFO.read().unwrap().is_empty() {
             if crate::input_service::wayland_use_uinput() {
                 if let Some((minx, maxx, miny, maxy)) =
@@ -149,15 +156,58 @@ pub(super) async fn check_init() -> ResultType<()> {
                 }
             }
 
+            {
             let mut lock = CAP_DISPLAY_INFO.write().unwrap();
             if lock.is_empty() {
                 // Check if PipeWire is already initialized to prevent duplicate recorder creation
-                if *PIPEWIRE_INITIALIZED.read().unwrap() {
+                let pw_init = *PIPEWIRE_INITIALIZED.read().unwrap();
+                log::info!("wayland::check_init() lock acquis, PIPEWIRE_INITIALIZED={}", pw_init);
+                if pw_init {
                     log::warn!("wayland_diag: Preventing duplicate PipeWire initialization");
                     return Ok(());
                 }
 
+                // AUTOMATIC RESTORE TOKEN INVALIDATION:
+                // Compare number of system displays vs cached displays
+                // If different, clear restore_token to force fresh portal dialog
+                let system_displays = scrap::wayland::display::get_displays();
+                let system_count = system_displays.displays.len();
+
+                // Get cached restore token display count (stored in a hidden config key)
+                use hbb_common::config::LocalConfig;
+                let cached_count: usize = LocalConfig::get_option("wayland-display-count")
+                    .parse()
+                    .unwrap_or(0);
+
+                if cached_count > 0 && system_count != cached_count {
+                    log::warn!(
+                        "Display count changed ({} → {}), invalidating restore_token to capture all displays",
+                        cached_count,
+                        system_count
+                    );
+                    LocalConfig::set_option("wayland-restore-token".to_string(), "".to_string());
+                }
+
+                // Store current system display count
+                LocalConfig::set_option(
+                    "wayland-display-count".to_string(),
+                    system_count.to_string(),
+                );
+
+                log::info!("wayland::check_init() système détecté {} displays", system_count);
+                log::info!("wayland::check_init() début initialisation PipeWire...");
                 let mut all = Display::all()?;
+                log::info!("wayland::check_init() Display::all() retourné {} displays (from portal)", all.len());
+
+                // Mutter RecordVirtual virtual displays are not used when EVDI is active
+                // (EVDI creates real DRM connectors that Mutter detects automatically).
+
+                // Log each display for debugging
+                for (i, display) in all.iter().enumerate() {
+                    log::debug!("  Display {}: {}x{} at ({}, {})",
+                        i, display.width(), display.height(), display.origin().0, display.origin().1);
+                }
+
                 log::debug!("Initializing displays with fill_displays()");
                 {
                     let temp_mouse_move_handle = input_service::TemporaryMouseMoveHandle::new();
@@ -166,7 +216,9 @@ pub(super) async fn check_init() -> ResultType<()> {
                 }
                 log::debug!("Attempting to fix logical size with try_fix_logical_size()");
                 try_fix_logical_size(&mut all);
-                *PIPEWIRE_INITIALIZED.write().unwrap() = true;
+                // NOTE: PIPEWIRE_INITIALIZED is set to true AFTER all capturers are created (below).
+                // Setting it before would cause a bug: if Capturer::new() fails,
+                // PIPEWIRE_INITIALIZED=true but CAP_DISPLAY_INFO is empty, blocking all future inits.
                 let num = all.len();
                 let primary = super::display_service::get_primary_2(&all);
                 super::display_service::check_update_displays(&all);
@@ -189,24 +241,80 @@ pub(super) async fn check_init() -> ResultType<()> {
                     num_cpus::get()
                 );
 
-                // Create individual CapDisplayInfo for each display with its own capturer
+                // Create individual CapDisplayInfo for each display with its own capturer.
+                // Continue even if some capturers fail — partial capture is better than none.
                 for (idx, display) in all.into_iter().enumerate() {
-                    let capturer =
-                        Box::into_raw(Box::new(Capturer::new(display).with_context(|| {
-                            format!("Failed to create capturer for display {}", idx)
-                        })?));
-                    let capturer = CapturerPtr(capturer);
+                    match Capturer::new(display) {
+                        Ok(capturer) => {
+                            let capturer = Box::into_raw(Box::new(capturer));
+                            let capturer = CapturerPtr(capturer);
 
-                    let cap_display_info = Box::into_raw(Box::new(CapDisplayInfo {
-                        rects: rects.clone(),
-                        displays: displays.clone(),
-                        num,
-                        primary,
-                        current: idx,
-                        capturer,
-                    }));
+                            let cap_display_info = Box::into_raw(Box::new(CapDisplayInfo {
+                                rects: rects.clone(),
+                                displays: displays.clone(),
+                                num,
+                                primary,
+                                current: idx,
+                                capturer,
+                            }));
 
-                    lock.insert(idx, cap_display_info as u64);
+                            lock.insert(idx, cap_display_info as u64);
+                            log::info!("wayland::check_init() capturer créé pour display {}", idx);
+                        }
+                        Err(e) => {
+                            log::error!("wayland::check_init() FAILED to create capturer for display {}: {}", idx, e);
+                        }
+                    }
+                }
+                if lock.is_empty() {
+                    log::error!("wayland::check_init() NO capturers created for any display!");
+                    bail!("Failed to create any capturer");
+                }
+                // Mark as initialized ONLY after at least one capturer is successfully created.
+                *PIPEWIRE_INITIALIZED.write().unwrap() = true;
+                log::info!("wayland::check_init() terminé: {} displays initialisés avec succès", lock.len());
+            }
+            } // drop CAP_DISPLAY_INFO write lock
+
+            // Compute final mouse bounds from actual display layout (including virtual displays).
+            // Must be done after lock is released since update_mouse_resolution is async.
+            let final_mouse_bounds: Option<(i32, i32, i32, i32)> = {
+                let lock = CAP_DISPLAY_INFO.read().unwrap();
+                if !lock.is_empty() {
+                    // Reconstruct bounds from the stored CapDisplayInfo rects
+                    let mut minx = i32::MAX;
+                    let mut miny = i32::MAX;
+                    let mut maxx = i32::MIN;
+                    let mut maxy = i32::MIN;
+                    for (_, &cap_ptr) in lock.iter() {
+                        let cap = unsafe { &*(cap_ptr as *const CapDisplayInfo) };
+                        for &((rx, ry), rw, rh) in &cap.rects {
+                            minx = minx.min(rx);
+                            miny = miny.min(ry);
+                            maxx = maxx.max(rx + rw as i32);
+                            maxy = maxy.max(ry + rh as i32);
+                        }
+                        break; // All CapDisplayInfo share the same rects
+                    }
+                    if minx < maxx && miny < maxy {
+                        Some((minx, maxx, miny, maxy))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+
+            if let Some((minx, maxx, miny, maxy)) = final_mouse_bounds {
+                if crate::input_service::wayland_use_uinput() {
+                    log::info!(
+                        "update mouse resolution (post-enum): ({}, {}), ({}, {})",
+                        minx, maxx, miny, maxy
+                    );
+                    allow_err!(
+                        input_service::update_mouse_resolution(minx, maxx, miny, maxy).await
+                    );
                 }
             }
         }
@@ -215,15 +323,22 @@ pub(super) async fn check_init() -> ResultType<()> {
 }
 
 pub(super) async fn get_displays() -> ResultType<Vec<DisplayInfo>> {
-    check_init().await?;
+    log::info!("wayland::get_displays() appelé, vérification de l'initialisation...");
+    if let Err(e) = check_init().await {
+        log::error!("wayland::get_displays() check_init() FAILED: {}", e);
+        return Err(e);
+    }
     let cap_map = CAP_DISPLAY_INFO.read().unwrap();
+    log::info!("wayland::get_displays() CAP_DISPLAY_INFO contient {} entrées", cap_map.len());
     if let Some(addr) = cap_map.values().next() {
         let cap_display_info: *const CapDisplayInfo = *addr as _;
         unsafe {
             let cap_display_info = &*cap_display_info;
+            log::info!("wayland::get_displays() retourne {} displays", cap_display_info.displays.len());
             Ok(cap_display_info.displays.clone())
         }
     } else {
+        log::error!("wayland::get_displays() ÉCHEC: CAP_DISPLAY_INFO est vide!");
         bail!("Failed to get capturer display info");
     }
 }
@@ -245,7 +360,9 @@ pub fn clear() {
     if is_x11() {
         return;
     }
+    log::info!("wayland::clear() destroying capturers and resetting state");
     let mut write_lock = CAP_DISPLAY_INFO.write().unwrap();
+    let count = write_lock.len();
     for (_, addr) in write_lock.iter() {
         let cap_display_info: *mut CapDisplayInfo = *addr as _;
         unsafe {
@@ -255,8 +372,12 @@ pub fn clear() {
     }
     write_lock.clear();
 
+    // Do not close Mutter RecordMonitor sessions here — clear() is called on
+    // every display switch and destroying sessions causes PipeWire node ID recycling.
+
     // Reset PipeWire initialization flag to allow recreation on next init
     *PIPEWIRE_INITIALIZED.write().unwrap() = false;
+    log::info!("wayland::clear() done: destroyed {} capturers, PIPEWIRE_INITIALIZED=false", count);
 }
 
 pub(super) fn get_capturer_for_display(
@@ -280,6 +401,7 @@ pub(super) fn get_capturer_for_display(
                 privacy_mode_id: 0,
                 _capturer_privacy_mode_id: 0,
                 capturer: Box::new(cap_display_info.capturer.clone()),
+                is_virtual_display: false,
             })
         }
     } else {

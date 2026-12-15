@@ -1,7 +1,10 @@
 allprojects {
     repositories {
+        // 国内镜像优先：CI 上 Maven Central 偶尔返回 429，导致 Android x86_64 构建失败
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
         google()
-        jcenter()
+        mavenCentral()
         maven { url 'https://jitpack.io' }
     }
 }
@@ -14,6 +17,32 @@ subprojects {
     project.evaluationDependsOn(':app')
 }
 
+// AGP 8.x requires namespace for all modules. Auto-set from AndroidManifest.xml for plugins that don't declare it.
+subprojects {
+    pluginManager.withPlugin('com.android.library') {
+        def manifest = file("src/main/AndroidManifest.xml")
+        if (manifest.exists()) {
+            def pkg = new groovy.util.XmlParser().parse(manifest).attribute('package')
+            if (pkg) {
+                android.namespace = android.namespace ?: pkg
+            }
+        }
+    }
+}
+
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
+}
+
+// 老的 Flutter 插件默认按 compileSdk 33 编译，androidx 1.7+ 的 AAR 校验会直接失败。
+// 统一把这些子模块抬到 36，避免逐个 fork 插件。
+subprojects { p ->
+    // :app 被 evaluationDependsOn 提前求值了，已经求值的模块不能再挂 afterEvaluate
+    if (!p.state.executed) {
+        p.afterEvaluate {
+            if (p.plugins.hasPlugin('com.android.library')) {
+                p.android.compileSdkVersion 36
+            }
+        }
+    }
 }

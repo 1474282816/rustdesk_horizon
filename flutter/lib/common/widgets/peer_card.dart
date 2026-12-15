@@ -14,6 +14,8 @@ import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
+import '../../desktop/widgets/uu/uu_i18n.dart';
+import '../../mobile/widgets/uu_mobile.dart';
 import 'dart:math' as math;
 
 typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
@@ -24,6 +26,10 @@ enum PeerUiType { grid, tile, list }
 final peerCardUiType = PeerUiType.grid.obs;
 
 bool? hideUsernameOnCard;
+
+/// 本机 ID 只取一次，用于在卡片上标记「本机」并禁止自己连自己
+Future<String>? _cachedLocalId;
+Future<String> localPeerIdFuture() => _cachedLocalId ??= bind.mainGetMyId();
 
 class _PeerCard extends StatefulWidget {
   final Peer peer;
@@ -54,22 +60,32 @@ class _PeerCardState extends State<_PeerCard>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return Obx(() =>
-        stateGlobal.isPortrait.isTrue ? _buildPortrait() : _buildLandscape());
+    return FutureBuilder<String>(
+      future: localPeerIdFuture(),
+      builder: (context, snapshot) {
+        final myId = snapshot.data ?? '';
+        final isSelf = myId.isNotEmpty && myId == widget.peer.id;
+        return Obx(() => stateGlobal.isPortrait.isTrue
+            ? _buildPortrait(isSelf: isSelf)
+            : _buildLandscape(isSelf: isSelf));
+      },
+    );
   }
 
-  Widget gestureDetector({required Widget child}) {
+  Widget gestureDetector({required Widget child, bool isSelf = false}) {
     final PeerTabModel peerTabModel = Provider.of(context);
     final peer = super.widget.peer;
     return GestureDetector(
-        onDoubleTap: peerTabModel.multiSelectionMode
+        onDoubleTap: (peerTabModel.multiSelectionMode || isSelf)
             ? null
             : () => widget.connect(context, peer.id),
         onTap: () {
           if (peerTabModel.multiSelectionMode) {
             peerTabModel.select(peer);
           } else {
-            if (isMobile) {
+            if (isSelf) {
+              // 本机不发起连接，只允许长按弹菜单
+            } else if (isMobile) {
               widget.connect(context, peer.id);
             } else {
               peerTabModel.select(peer);
@@ -80,18 +96,131 @@ class _PeerCardState extends State<_PeerCard>
         child: child);
   }
 
-  Widget _buildPortrait() {
+  Widget _buildPortrait({bool isSelf = false}) {
     final peer = super.widget.peer;
+    if (isAndroid) {
+      final name = hideUsernameOnCard == true
+          ? peer.hostname
+          : '${peer.username}${peer.username.isNotEmpty && peer.hostname.isNotEmpty ? '@' : ''}${peer.hostname}';
+      return Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        decoration: BoxDecoration(
+          color: UuMobileColors.surface(context),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: UuMobileColors.border(context)),
+        ),
+        child: gestureDetector(
+          isSelf: isSelf,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: str2color('${peer.id}${peer.platform}', 0x26),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: getPlatformImage(peer.platform, size: 28),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              peer.alias.isEmpty
+                                  ? formatID(peer.id)
+                                  : peer.alias,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: UuMobileColors.text(context),
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (_shouldBuildPasswordIcon(peer))
+                            const Padding(
+                              padding: EdgeInsets.only(left: 4),
+                              child: Icon(Icons.key_rounded,
+                                  size: 13, color: UuMobileColors.warning),
+                            ),
+                          if (peer.online) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                color: UuMobileColors.success,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (name.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: UuMobileColors.textSecondary(context),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                      if (_showNote(peer)) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          peer.note,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: UuMobileColors.textMuted(context),
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (isSelf)
+                  _selfDeviceTag()
+                else ...[
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: translate('Rename'),
+                    onPressed: () => _renamePeer(peer),
+                    icon: Icon(Icons.edit_outlined,
+                        size: 18, color: UuMobileColors.textMuted(context)),
+                  ),
+                  Icon(Icons.chevron_right_rounded,
+                      color: UuMobileColors.textMuted(context), size: 22),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Card(
         margin: EdgeInsets.symmetric(horizontal: 2),
         child: gestureDetector(
+          isSelf: isSelf,
           child: Container(
               padding: EdgeInsets.only(left: 12, top: 8, bottom: 8),
-              child: _buildPeerTile(context, peer, null)),
+              child: _buildPeerTile(context, peer, null, isSelf: isSelf)),
         ));
   }
 
-  Widget _buildLandscape() {
+  Widget _buildLandscape({bool isSelf = false}) {
     final peer = super.widget.peer;
     var deco = Rx<BoxDecoration?>(
       BoxDecoration(
@@ -121,9 +250,49 @@ class _PeerCardState extends State<_PeerCard>
         );
       },
       child: gestureDetector(
+          isSelf: isSelf,
           child: Obx(() => peerCardUiType.value == PeerUiType.grid
-              ? _buildPeerCard(context, peer, deco)
-              : _buildPeerTile(context, peer, deco))),
+              ? _buildPeerCard(context, peer, deco, isSelf: isSelf)
+              : _buildPeerTile(context, peer, deco, isSelf: isSelf))),
+    );
+  }
+
+  /// 本机标记，替代「连接」箭头
+  Widget _selfDeviceTag() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: UuMobileColors.primaryTint,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        uuT('This device', '本机'),
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: UuMobileColors.primary,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _renamePeer(Peer peer) async {
+    final stored =
+        await bind.mainGetPeerOption(id: peer.id, key: 'alias');
+    final oldName = stored.isNotEmpty
+        ? stored
+        : (peer.alias.isNotEmpty ? peer.alias : formatID(peer.id));
+    renameDialog(
+      oldName: oldName,
+      onSubmit: (String newName) async {
+        if (newName == oldName) return;
+        if (widget.tab == PeerTabIndex.ab) {
+          await gFFI.abModel.changeAlias(id: peer.id, alias: newName);
+        }
+        await bind.mainSetPeerAlias(id: peer.id, alias: newName);
+        peer.alias = newName;
+        if (mounted) setState(() {});
+      },
     );
   }
 
@@ -131,7 +300,7 @@ class _PeerCardState extends State<_PeerCard>
     return peerTabShowNote(widget.tab) && peer.note.isNotEmpty;
   }
 
-  makeChild(bool isPortrait, Peer peer) {
+  makeChild(bool isPortrait, Peer peer, {bool isSelf = false}) {
     final name = hideUsernameOnCard == true
         ? peer.hostname
         : '${peer.username}${peer.username.isNotEmpty && peer.hostname.isNotEmpty ? '@' : ''}${peer.hostname}';
@@ -171,7 +340,7 @@ class _PeerCardState extends State<_PeerCard>
         Expanded(
           child: Container(
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.background,
+              color: Theme.of(context).colorScheme.surface,
               borderRadius: BorderRadius.only(
                 topRight: Radius.circular(_tileRadius),
                 bottomRight: Radius.circular(_tileRadius),
@@ -190,6 +359,10 @@ class _PeerCardState extends State<_PeerCard>
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.titleSmall,
                         )),
+                        if (isSelf) ...[
+                          const SizedBox(width: 6),
+                          _selfDeviceTag(),
+                        ],
                       ]).marginOnly(top: isPortrait ? 0 : 2),
                       Row(
                         children: [
@@ -245,7 +418,8 @@ class _PeerCardState extends State<_PeerCard>
   }
 
   Widget _buildPeerTile(
-      BuildContext context, Peer peer, Rx<BoxDecoration?>? deco) {
+      BuildContext context, Peer peer, Rx<BoxDecoration?>? deco,
+      {bool isSelf = false}) {
     hideUsernameOnCard ??=
         bind.mainGetBuildinOption(key: kHideUsernameOnCard) == 'Y';
     final colors = _frontN(peer.tags, 25)
@@ -260,10 +434,11 @@ class _PeerCardState extends State<_PeerCard>
       child: Stack(children: [
         Obx(
           () => deco == null
-              ? makeChild(stateGlobal.isPortrait.isTrue, peer)
+              ? makeChild(stateGlobal.isPortrait.isTrue, peer, isSelf: isSelf)
               : Container(
                   foregroundDecoration: deco.value,
-                  child: makeChild(stateGlobal.isPortrait.isTrue, peer),
+                  child: makeChild(stateGlobal.isPortrait.isTrue, peer,
+                      isSelf: isSelf),
                 ),
         ),
         if (colors.isNotEmpty)
@@ -279,7 +454,8 @@ class _PeerCardState extends State<_PeerCard>
   }
 
   Widget _buildPeerCard(
-      BuildContext context, Peer peer, Rx<BoxDecoration?> deco) {
+      BuildContext context, Peer peer, Rx<BoxDecoration?> deco,
+      {bool isSelf = false}) {
     hideUsernameOnCard ??=
         bind.mainGetBuildinOption(key: kHideUsernameOnCard) == 'Y';
     final name = hideUsernameOnCard == true
@@ -333,6 +509,11 @@ class _PeerCardState extends State<_PeerCard>
                                   ),
                                 ],
                               ),
+                              if (isSelf)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: _selfDeviceTag(),
+                                ),
                               if (_showNote(peer))
                                 Row(
                                   children: [
@@ -359,7 +540,7 @@ class _PeerCardState extends State<_PeerCard>
                   ),
                 ),
                 Container(
-                  color: Theme.of(context).colorScheme.background,
+                  color: Theme.of(context).colorScheme.surface,
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -1031,18 +1212,22 @@ class FavoritePeerCard extends BasePeerCard {
   @override
   Future<List<MenuEntryBase<String>>> _buildMenuItems(
       BuildContext context) async {
+    // 本机：不提供任何「连到自己」的入口
+    final isSelf = peer.id == await localPeerIdFuture();
     final List<MenuEntryBase<String>> menuItems = [
-      _connectAction(context),
-      _transferFileAction(context),
-      _viewCameraAction(context),
-      _terminalAction(context),
+      if (!isSelf) ...[
+        _connectAction(context),
+        _transferFileAction(context),
+        _viewCameraAction(context),
+        _terminalAction(context),
+      ],
     ];
 
-    if (peer.platform == kPeerPlatformWindows) {
+    if (!isSelf && peer.platform == kPeerPlatformWindows) {
       menuItems.add(_terminalRunAsAdminAction(context));
     }
 
-    if (isDesktop && peer.platform != kPeerPlatformAndroid) {
+    if (!isSelf && isDesktop && peer.platform != kPeerPlatformAndroid) {
       menuItems.add(_tcpTunnelingAction(context));
     }
     // menuItems.add(await _openNewConnInOptAction(peer.id));
@@ -1484,11 +1669,11 @@ Widget build_more(BuildContext context, {bool invert = false}) {
           radius: 14,
           backgroundColor: hover.value
               ? (invert
-                  ? Theme.of(context).colorScheme.background
+                  ? Theme.of(context).colorScheme.surface
                   : Theme.of(context).scaffoldBackgroundColor)
               : (invert
                   ? Theme.of(context).scaffoldBackgroundColor
-                  : Theme.of(context).colorScheme.background),
+                  : Theme.of(context).colorScheme.surface),
           child: Icon(Icons.more_vert,
               size: 18,
               color: hover.value

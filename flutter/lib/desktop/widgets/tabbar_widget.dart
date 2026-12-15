@@ -252,6 +252,10 @@ class DesktopTab extends StatefulWidget {
   final Color? unSelectedTabBackgroundColor;
   final Color? selectedBorderColor;
 
+  /// 自定义标题栏。非空时完全替换默认 tabbar（标签页、拖拽、窗口按钮），
+  /// 用于 UU 布局；页面区仍然走 [pageViewBuilder]。
+  final Widget Function()? barBuilder;
+
   final DesktopTabController controller;
 
   final _scrollDebounce = Debouncer(delay: Duration(milliseconds: 50));
@@ -276,6 +280,7 @@ class DesktopTab extends StatefulWidget {
     this.selectedTabBackgroundColor,
     this.unSelectedTabBackgroundColor,
     this.selectedBorderColor,
+    this.barBuilder,
   }) : super(key: key);
 
   static RxString tablabelGetter(String peerId) {
@@ -513,6 +518,10 @@ class _DesktopTabState extends State<DesktopTab>
       Obx(() {
         if (stateGlobal.showTabBar.isTrue &&
             !(kUseCompatibleUiMode && isHideSingleItem())) {
+          // UU 布局：整条换掉默认 tabbar
+          if (widget.barBuilder != null) {
+            return widget.barBuilder!();
+          }
           final showBottomDivider = _showTabBarBottomDivider(tabType);
           return SizedBox(
             height: _kTabBarHeight,

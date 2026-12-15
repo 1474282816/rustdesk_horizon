@@ -7,6 +7,9 @@ This file contains the declaration of all the localizable strings.
 	<String Id="SummaryCodepage" Value="1252" />
 	<String Id="ProductLanguage" Value="1033" />
 
+	<!-- 许可协议文件。中文包里换成 License.zh-cn.rtf。 -->
+	<String Id="WixUILicenseRtfFile" Value="License.rtf" />
+
 	<!-- General strings -->
 	<String Id="DowngradeError" Value="A newer version of [ProductName] is already installed." />
 

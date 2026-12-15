@@ -26,7 +26,16 @@ final hideAbTagsPanel = false.obs;
 
 class AddressBook extends StatefulWidget {
   final EdgeInsets? menuPadding;
-  const AddressBook({Key? key, this.menuPadding}) : super(key: key);
+  /// 手机端「我的设备」按在线/离线分组显示
+  final bool groupByOnline;
+  /// 手机端「可控设备」里不展示本机
+  final bool hideSelf;
+  const AddressBook(
+      {Key? key,
+      this.menuPadding,
+      this.groupByOnline = false,
+      this.hideSelf = false})
+      : super(key: key);
 
   @override
   State<StatefulWidget> createState() {
@@ -80,8 +89,8 @@ class _AddressBookState extends State<AddressBook> {
             child: Container(
               decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                      color: Theme.of(context).colorScheme.background)),
+                  border:
+                      Border.all(color: Theme.of(context).colorScheme.surface)),
               child: Container(
                 width: 200,
                 height: double.infinity,
@@ -118,8 +127,8 @@ class _AddressBookState extends State<AddressBook> {
             child: Container(
               decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                      color: Theme.of(context).colorScheme.background)),
+                  border:
+                      Border.all(color: Theme.of(context).colorScheme.surface)),
               child: Container(
                 padding:
                     const EdgeInsets.fromLTRB(padding, 0, padding, padding),
@@ -361,6 +370,8 @@ class _AddressBookState extends State<AddressBook> {
           alignment: Alignment.topLeft,
           child: AddressBookPeersView(
             menuPadding: widget.menuPadding,
+            groupByOnline: widget.groupByOnline,
+            hideSelf: widget.hideSelf,
           )),
     );
   }
@@ -786,7 +797,7 @@ class AddressBookTag extends StatelessWidget {
             decoration: BoxDecoration(
                 color: tags.contains(name)
                     ? gFFI.abModel.getCurrentAbTagColor(name)
-                    : Theme.of(context).colorScheme.background,
+                    : Theme.of(context).colorScheme.surface,
                 borderRadius: BorderRadius.circular(4)),
             margin: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 4.0),
             padding: const EdgeInsets.symmetric(vertical: 2.0, horizontal: 6.0),

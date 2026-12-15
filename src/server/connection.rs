@@ -62,7 +62,7 @@ use system_shutdown;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use crate::virtual_display_manager;
 pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
@@ -74,6 +74,7 @@ lazy_static::lazy_static! {
     pub static ref CONTROL_PERMISSIONS_ARRAY: Arc::<Mutex<Vec<(i32, ControlPermissions)>>> = Default::default();
     static ref SWITCH_SIDES_UUID: Arc::<Mutex<HashMap<String, (Instant, uuid::Uuid)>>> = Default::default();
     static ref WAKELOCK_SENDER: Arc::<Mutex<std::sync::mpsc::Sender<(usize, usize)>>> = Arc::new(Mutex::new(start_wakelock_thread()));
+    static ref WAKELOCK_KEEP_AWAKE_OPTION: Arc::<Mutex<Option<bool>>> = Default::default();
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -212,6 +213,7 @@ pub struct Connection {
     read_jobs: Vec<fs::TransferJob>,
     timer: crate::RustDeskInterval,
     file_timer: crate::RustDeskInterval,
+    file_transfer_idle: bool,
     file_transfer: Option<(String, bool)>,
     view_camera: bool,
     terminal: bool,
@@ -246,6 +248,17 @@ pub struct Connection {
     // by peer
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     enable_file_transfer: bool,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    vd_controller: virtual_display_manager::VdController,
+    // 超级屏：建屏前的主屏设备名，退出时用来把主屏还回去
+    #[cfg(windows)]
+    super_screen_prev_primary: Option<String>,
+    // 超级屏：建屏前的显示拓扑快照，退出时整体回滚
+    #[cfg(windows)]
+    super_screen_topology: Option<crate::platform::DisplayTopologySnapshot>,
+    // 超级屏：被隐藏起来的物理屏，退出时逐个恢复
+    #[cfg(windows)]
+    super_screen_hidden: Vec<crate::platform::HiddenDisplay>,
     // by peer
     audio_sender: Option<MediaSender>,
     // audio by the remote peer/client
@@ -341,9 +354,13 @@ const TEST_DELAY_TIMEOUT: Duration = Duration::from_secs(1);
 const SEC30: Duration = Duration::from_secs(30);
 const H1: Duration = Duration::from_secs(3600);
 const MILLI1: Duration = Duration::from_millis(1);
-const SEND_TIMEOUT_VIDEO: u64 = 12_000;
-const SEND_TIMEOUT_OTHER: u64 = SEND_TIMEOUT_VIDEO * 10;
+const SEND_TIMEOUT_VIDEO: u64 = 5_000;
+const SEND_TIMEOUT_OTHER: u64 = 30_000;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 超级屏使用 1 号虚拟显示器（0 号是 headless 保留给隐私模式/无头场景）。
+/// 2~4 号是普通扩展屏，不独占桌面、不隐藏物理屏。
+const SUPER_SCREEN_VIRTUAL_DISPLAY_INDEX: i32 = 1;
 
 impl Connection {
     pub async fn start(
@@ -355,7 +372,10 @@ impl Connection {
     ) {
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
-        let control_permissions = None;
+        let control_permissions = {
+            let _ = control_permissions;
+            None
+        };
         let _raii_id = raii::ConnectionID::new(id);
         let _raii_control_permissions_id =
             raii::ControlPermissionsID::new(id, &control_permissions);
@@ -402,6 +422,7 @@ impl Connection {
             read_jobs: Vec::new(),
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             file_timer: crate::rustdesk_interval(time::interval(SEC30)),
+            file_transfer_idle: true,
             file_transfer: None,
             view_camera: false,
             terminal: false,
@@ -429,6 +450,14 @@ impl Connection {
             disable_audio: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             enable_file_transfer: false,
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            vd_controller: virtual_display_manager::VdController::new(),
+            #[cfg(windows)]
+            super_screen_prev_primary: None,
+            #[cfg(windows)]
+            super_screen_topology: None,
+            #[cfg(windows)]
+            super_screen_hidden: Vec::new(),
             disable_clipboard: false,
             disable_keyboard: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -795,6 +824,7 @@ impl Connection {
                 },
                 _ = conn.file_timer.tick() => {
                     if !conn.read_jobs.is_empty() {
+                        conn.file_transfer_idle = false;
                         conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
                         match fs::handle_read_jobs(&mut conn.read_jobs, &mut conn.stream).await {
                             Ok(log) => {
@@ -807,7 +837,8 @@ impl Connection {
                                 break;
                             }
                         }
-                    } else {
+                    } else if !conn.file_transfer_idle {
+                        conn.file_transfer_idle = true;
                         conn.file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                     }
                 }
@@ -859,16 +890,17 @@ impl Connection {
                             #[cfg(target_os = "macos")]
                             conn.retina.set_displays(&_pi.displays);
                         }
-                        Some(message::Union::CursorPosition(pos)) => {
+                        Some(message::Union::CursorPosition(_pos)) => {
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
                             {
+                                let pos = _pos;
                                 if conn.follow_remote_cursor {
                                     conn.handle_cursor_switch_display(pos.clone()).await;
                                 }
-                            }
-                            #[cfg(target_os = "macos")]
-                            if let Some(new_msg) = conn.retina.on_cursor_pos(&pos, conn.display_idx) {
-                                msg = Arc::new(new_msg);
+                                #[cfg(target_os = "macos")]
+                                if let Some(new_msg) = conn.retina.on_cursor_pos(&pos, conn.display_idx) {
+                                    msg = Arc::new(new_msg);
+                                }
                             }
                         }
                         Some(message::Union::MultiClipboards(_multi_clipboards)) => {
@@ -906,6 +938,7 @@ impl Connection {
                 _ = second_timer.tick() => {
                     #[cfg(windows)]
                     conn.portable_check();
+                    raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > minute * 60 {
                             conn.send_close_reason_no_retry("Connection failed due to inactivity").await;
@@ -1418,7 +1451,7 @@ impl Connection {
             pi.platform = "Android".into();
         }
         #[cfg(all(target_os = "macos", not(feature = "unix-file-copy-paste")))]
-        let platform_additions = serde_json::Map::new();
+        let mut platform_additions = serde_json::Map::new();
         #[cfg(any(
             target_os = "windows",
             target_os = "linux",
@@ -1450,6 +1483,27 @@ impl Connection {
                 "supported_privacy_mode_impl".into(),
                 json!(privacy_mode::get_supported_privacy_mode_impl()),
             );
+            // HDR 识别：被控端任意输出处于 HDR 时告诉控制端，
+            // 界面上提示「源是 HDR，当前按 SDR 采集」。
+            platform_additions.insert("hdr".into(), json!(scrap::dxgi::any_hdr_display()));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let vd_additions = virtual_display_manager::get_platform_additions();
+            if !vd_additions.is_empty() {
+                platform_additions.extend(vd_additions);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            platform_additions.insert(
+                "supported_privacy_mode_impl".into(),
+                json!(privacy_mode::get_supported_privacy_mode_impl()),
+            );
+            let vd_additions = virtual_display_manager::get_platform_additions();
+            if !vd_additions.is_empty() {
+                platform_additions.extend(vd_additions);
+            }
         }
 
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -1479,6 +1533,7 @@ impl Connection {
         if !platform_additions.is_empty() {
             pi.platform_additions = serde_json::to_string(&platform_additions).unwrap_or("".into());
         }
+        log::info!("PeerInfo: platform={}, platform_additions={}", pi.platform, pi.platform_additions);
 
         if self.port_forward_socket.is_some() {
             let mut msg_out = Message::new();
@@ -1591,19 +1646,23 @@ impl Connection {
 
             try_activate_screen();
 
+            log::info!("connection: appel de update_get_sync_displays_on_login() pour le login...");
             match super::display_service::update_get_sync_displays_on_login().await {
                 Err(err) => {
+                    log::error!("connection: update_get_sync_displays_on_login() ÉCHEC: {}", err);
                     res.set_error(format!("{}", err));
                 }
                 Ok(displays) => {
+                    log::info!("connection: update_get_sync_displays_on_login() retourné {} displays", displays.len());
                     // For compatibility with old versions, we need to send the displays to the peer.
                     // But the displays may be updated later, before creating the video capturer.
                     #[cfg(target_os = "macos")]
                     {
                         self.retina.set_displays(&displays);
                     }
-                    pi.displays = displays;
+                    pi.displays = displays.clone();
                     pi.current_display = self.display_idx as _;
+                    log::info!("connection: PeerInfo configuré avec {} displays, current={}", displays.len(), self.display_idx);
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     {
                         pi.resolutions = Some(SupportedResolutions {
@@ -1661,6 +1720,30 @@ impl Connection {
             if !wait_session_id_confirm {
                 self.try_sub_monitor_services();
             }
+        }
+        // 被连接时自动开启隐私屏（本地选项，默认关）。
+        //
+        // 只对「远程桌面」会话生效：文件传输 / 端口转发 / 摄像头 / 终端
+        // 这几类会话没有屏幕可藏，自动开隐私屏反而会把本机用户挡在外面。
+        // 已经在隐私屏里（另一个连接占着）时也不再抢，避免把别人踢掉。
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if privacy_mode::is_privacy_mode_supported()
+            // 只有显式写 'Y' 才算开启：option2bool 对空字符串返回 true，
+            // 用它会把「没配置过」当成开启，等于默认给所有人开隐私屏。
+            && Config::get_option("privacy-mode-auto-on-connect") == "Y"
+            && !privacy_mode::is_in_privacy_mode()
+            && self.file_transfer.is_none()
+            && self.port_forward_socket.is_none()
+            && !self.view_camera
+            && !self.terminal
+        {
+            let impl_key = crate::ui_interface::get_option("privacy-mode-impl-key");
+            let conn_id = self.inner.id();
+            tokio::spawn(async move {
+                if let Some(Err(e)) = privacy_mode::turn_on_privacy(&impl_key, conn_id).await {
+                    log::warn!("auto privacy mode on connect failed: {}", e);
+                }
+            });
         }
     }
 
@@ -2078,6 +2161,11 @@ impl Connection {
     }
 
     async fn on_message(&mut self, msg: Message) -> bool {
+        // Check for pending virtual display timeout (desktop clients that
+        // never send #vd_res). Checked lazily on each incoming message.
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.check_pending_vd_timeout().await;
+
         if let Some(message::Union::Misc(misc)) = &msg.union {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {
@@ -2999,7 +3087,7 @@ impl Connection {
                         let set = displays.set.iter().map(|d| *d as usize).collect::<Vec<_>>();
                         self.capture_displays(&add, &sub, &set).await;
                     }
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                     Some(misc::Union::ToggleVirtualDisplay(t)) => {
                         self.toggle_virtual_display(t).await;
                     }
@@ -3007,9 +3095,45 @@ impl Connection {
                         self.toggle_privacy_mode(t).await;
                     }
                     Some(misc::Union::ChatMessage(c)) => {
-                        self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
-                        self.chat_unanswered = true;
-                        self.update_auto_disconnect_timer();
+                        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                        if c.text.starts_with("#vd_res ") {
+                            log::info!("VD: received chat '{}'", c.text);
+                            if let Some(res) = c.text.strip_prefix("#vd_res ") {
+                                let parts: Vec<&str> = res.split('x').collect();
+                                if parts.len() == 2 {
+                                    if let (Ok(w), Ok(h)) =
+                                        (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+                                    {
+                                        if (640..=7680).contains(&w) && (480..=4320).contains(&h) {
+                                            log::info!("VD: stored resolution {}x{}", w, h);
+                                            let decisions = self.vd_controller.handle_resolution(w, h);
+                                            if !decisions.is_empty() {
+                                                log::info!(
+                                                    "VD: processing {} deferred toggle(s) with resolution {}x{}",
+                                                    decisions.len(), w, h
+                                                );
+                                            }
+                                            for decision in decisions {
+                                                self.execute_vd_decision(decision).await;
+                                            }
+                                        } else {
+                                            log::warn!("VD: resolution {}x{} out of range", w, h);
+                                        }
+                                    }
+                                }
+                            }
+                            self.update_auto_disconnect_timer();
+                        } else {
+                            self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
+                            self.chat_unanswered = true;
+                            self.update_auto_disconnect_timer();
+                        }
+                        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                        {
+                            self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
+                            self.chat_unanswered = true;
+                            self.update_auto_disconnect_timer();
+                        }
                     }
                     Some(misc::Union::Option(o)) => {
                         self.update_options(&o).await;
@@ -3183,9 +3307,9 @@ impl Connection {
                         self.refresh_video_display(Some(request.display as usize));
                     }
                 }
-                Some(message::Union::TerminalAction(action)) => {
+                Some(message::Union::TerminalAction(_action)) => {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                    allow_err!(self.handle_terminal_action(action).await);
+                    allow_err!(self.handle_terminal_action(_action).await);
                     #[cfg(any(target_os = "android", target_os = "ios"))]
                     log::warn!("Terminal action received but not supported on this platform");
                 }
@@ -3453,6 +3577,8 @@ impl Connection {
     }
 
     fn refresh_video_display(&self, display: Option<usize>) {
+        // Suppress cursor broadcasts during display transition to prevent flickering
+        display_service::DISPLAY_IN_TRANSITION.store(true, std::sync::atomic::Ordering::Relaxed);
         video_service::refresh();
         self.server.upgrade().map(|s| {
             s.read().unwrap().set_video_service_opt(
@@ -3506,21 +3632,26 @@ impl Connection {
         let new_service_name = video_service::get_service_name(self.video_source(), display_idx);
         let old_service_name =
             video_service::get_service_name(self.video_source(), self.display_idx);
-        let mut lock = server.write().unwrap();
-        if display_idx != *display_service::PRIMARY_DISPLAY_IDX {
-            if !lock.contains(&new_service_name) {
-                lock.add_service(Box::new(video_service::new(
-                    self.video_source(),
-                    display_idx,
-                )));
+        // Pre-compute outside write lock to reduce lock hold time
+        let multi_ui = crate::common::is_support_multi_ui_session(&self.lr.version);
+        let inner = self.inner.clone();
+        {
+            let mut lock = server.write().unwrap();
+            if display_idx != *display_service::PRIMARY_DISPLAY_IDX {
+                if !lock.contains(&new_service_name) {
+                    lock.add_service(Box::new(video_service::new(
+                        self.video_source(),
+                        display_idx,
+                    )));
+                }
             }
+            // For versions greater than 1.2.4, a `CaptureDisplays` message will be sent immediately.
+            // Unnecessary capturers will be removed then.
+            if !multi_ui {
+                lock.subscribe(&old_service_name, inner.clone(), false);
+            }
+            lock.subscribe(&new_service_name, inner, true);
         }
-        // For versions greater than 1.2.4, a `CaptureDisplays` message will be sent immediately.
-        // Unnecessary capturers will be removed then.
-        if !crate::common::is_support_multi_ui_session(&self.lr.version) {
-            lock.subscribe(&old_service_name, self.inner.clone(), false);
-        }
-        lock.subscribe(&new_service_name, self.inner.clone(), true);
         self.display_idx = display_idx;
     }
 
@@ -3581,46 +3712,380 @@ impl Connection {
         }
     }
 
-    #[cfg(windows)]
+    /// Check for pending virtual display timeout (desktop clients that
+    /// never send #vd_res). Delegates to VdController.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    async fn check_pending_vd_timeout(&mut self) {
+        let decisions = self.vd_controller.check_timeout();
+        if !decisions.is_empty() {
+            log::info!(
+                "VD: timeout - processing {} deferred toggle(s) with default resolution",
+                decisions.len()
+            );
+            for decision in decisions {
+                self.execute_vd_decision(decision).await;
+            }
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     async fn toggle_virtual_display(&mut self, t: ToggleVirtualDisplay) {
+        if !self.keyboard {
+            let mut msg_out = Message::new();
+            msg_out.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Virtual display".to_owned(),
+                text: "No permission".to_string(),
+                link: "".to_owned(),
+                ..Default::default()
+            });
+            self.send(msg_out).await;
+            return;
+        }
+
+        if t.on && !virtual_display_manager::is_virtual_display_supported() {
+            let mut msg_out = Message::new();
+            msg_out.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Virtual display".to_owned(),
+                text: "Virtual display not supported on this system".to_string(),
+                link: "".to_owned(),
+                ..Default::default()
+            });
+            self.send(msg_out).await;
+            return;
+        }
+
+        let decision = self.vd_controller.toggle(t.display, t.on);
+        self.execute_vd_decision(decision).await;
+    }
+
+    /// Execute a VdDecision by performing the actual I/O operations.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    async fn execute_vd_decision(&mut self, decision: virtual_display_manager::VdDecision) {
+        use virtual_display_manager::VdDecision;
+
         let make_msg = |text: String| {
             let mut msg_out = Message::new();
-            let res = MessageBox {
+            msg_out.set_message_box(MessageBox {
                 msgtype: "nook-nocancel-hasclose".to_owned(),
                 title: "Virtual display".to_owned(),
                 text,
                 link: "".to_owned(),
                 ..Default::default()
-            };
-            msg_out.set_message_box(res);
+            });
             msg_out
         };
 
-        if t.on {
-            if !virtual_display_manager::is_virtual_display_supported() {
-                self.send(make_msg("idd_not_support_under_win10_2004_tip".to_string()))
-                    .await;
-            } else {
-                if let Err(e) = virtual_display_manager::plug_in_monitor(t.display as _, Vec::new())
-                {
-                    log::error!("Failed to plug in virtual display: {}", e);
-                    self.send(make_msg(format!(
-                        "Failed to plug in virtual display: {}",
-                        e
-                    )))
-                    .await;
+        match decision {
+            VdDecision::Create { display, width, height } => {
+                // 驱动 EDID 上限 2560x1440，超过就等比缩到上限内，否则屏不会激活
+                #[cfg(windows)]
+                let (width, height) =
+                    virtual_display_manager::clamp_to_driver_limit(width, height);
+                log::info!("VD: creating display {} at {}x{}", display, width, height);
+                // 超级屏会改显示拓扑，建屏前先存一份快照，退出时整体回滚
+                #[cfg(windows)]
+                if self.super_screen_topology.is_none() {
+                    self.super_screen_topology = crate::platform::snapshot_display_topology();
+                    log::info!(
+                        "super screen: topology snapshot saved: {}",
+                        self.super_screen_topology.is_some()
+                    );
+                }
+                virtual_display_manager::set_custom_resolution(width, height);
+                let modes = vec![virtual_display_manager::MonitorMode {
+                    width,
+                    height,
+                    sync: 60,
+                }];
+                let result = tokio::task::spawn_blocking(move || {
+                    virtual_display_manager::plug_in_monitor(display as _, modes)
+                })
+                .await;
+                match result {
+                    Ok(Ok(())) => {
+                        // 只有 1 号虚拟屏是"超级屏"（独占桌面），2~4 号是普通扩展屏。
+                        // 之前不分索引一律走 activate_super_screen，导致新增"虚拟显示器 2"
+                        // 也会把物理屏关掉 —— 那是错的。
+                        #[cfg(windows)]
+                        if display == SUPER_SCREEN_VIRTUAL_DISPLAY_INDEX {
+                            self.activate_super_screen(display, width, height).await;
+                        } else {
+                            log::info!(
+                                "virtual display {} plugged in as a normal extension",
+                                display
+                            );
+                            self.refresh_video_display(None);
+                        }
+                        #[cfg(not(windows))]
+                        self.refresh_video_display(None);
+                    }
+                    Ok(Err(e)) => {
+                        log::error!("Failed to plug in virtual display: {}", e);
+                        // Roll back so a future toggle isn't skipped as "already active"
+                        self.vd_controller.rollback_create(display);
+                        self.send(make_msg(format!(
+                            "Failed to plug in virtual display: {}",
+                            e
+                        )))
+                        .await;
+                    }
+                    Err(e) => {
+                        log::error!("Virtual display task panicked: {}", e);
+                        self.vd_controller.rollback_create(display);
+                        self.send(make_msg("Virtual display creation failed".to_string()))
+                            .await;
+                    }
                 }
             }
-        } else {
-            if let Err(e) = virtual_display_manager::plug_out_monitor(t.display, false, true) {
-                log::error!("Failed to plug out virtual display {}: {}", t.display, e);
-                self.send(make_msg(format!(
-                    "Failed to plug out virtual displays: {}",
-                    e
-                )))
+            VdDecision::Remove { display } => {
+                log::info!("VD: removing display {}", display);
+                let result = tokio::task::spawn_blocking(move || {
+                    virtual_display_manager::plug_out_monitor(display, false, true)
+                })
                 .await;
+                match result {
+                    Ok(Ok(())) => {
+                        // 只有超级屏（1 号）退出才需要回滚拓扑、恢复物理屏和光标
+                        #[cfg(windows)]
+                        if display == SUPER_SCREEN_VIRTUAL_DISPLAY_INDEX {
+                            self.restore_super_screen_layout();
+                        }
+                        self.refresh_video_display(None);
+                    }
+                    Ok(Err(e)) => {
+                        log::error!("Failed to plug out virtual display {}: {}", display, e);
+                        // 拔屏失败也要把物理屏恢复回来，否则用户屏幕会一直黑着
+                        #[cfg(windows)]
+                        if display == SUPER_SCREEN_VIRTUAL_DISPLAY_INDEX {
+                            self.restore_super_screen_layout();
+                        }
+                        self.refresh_video_display(None);
+                        self.send(make_msg(format!(
+                            "Failed to plug out virtual displays: {}",
+                            e
+                        )))
+                        .await;
+                    }
+                    Err(e) => {
+                        log::error!("Virtual display removal task panicked: {}", e);
+                    }
+                }
+            }
+            VdDecision::Deferred { display } => {
+                log::info!("VD: deferring display {} creation (waiting for client resolution)", display);
+            }
+            VdDecision::Skipped { display, reason } => {
+                log::info!("VD: display {} skipped ({})", display, reason);
             }
         }
+    }
+
+    /// 超级屏：建屏成功后自动切到新屏、设为主屏，并通知客户端切流。
+    #[cfg(windows)]
+    async fn activate_super_screen(&mut self, vd_index: i32, width: u32, height: u32) {
+        use std::time::Duration;
+
+        // 双保险：调用方已经夹过一次，这里再夹一次，避免任何路径漏掉
+        let (width, height) = virtual_display_manager::clamp_to_driver_limit(width, height);
+
+        // IddCx 建屏是异步的：先等设备名出现
+        let mut name = String::new();
+        for _ in 0..40 {
+            if let Some(n) = virtual_display_manager::get_virtual_display_name(vd_index as u32) {
+                if !n.is_empty() {
+                    name = n;
+                    break;
+                }
+            }
+            hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if name.is_empty() {
+            log::warn!("super screen: virtual display {} name not found", vd_index);
+            self.refresh_video_display(None);
+            return;
+        }
+
+        // 驱动里已经写入了目标模式，这里把它真正应用成桌面分辨率并回读校验。
+        // 不校验的话，扩展桌面落到 EDID 首选模式（3840x2160）时没人纠正，
+        // 客户端看到的就是错误的分辨率。
+        if let Err(e) =
+            crate::platform::apply_resolution_verified(&name, width as _, height as _, 4)
+        {
+            log::error!("super screen: {}", e);
+        }
+
+        // 记住原主屏，退出时恢复
+        if self.super_screen_prev_primary.is_none() {
+            if let Ok(displays) = display_service::try_get_displays() {
+                if let Some(d) = displays
+                    .iter()
+                    .find(|d| d.is_primary() && d.name() != name)
+                {
+                    self.super_screen_prev_primary = Some(d.name());
+                }
+            }
+        }
+
+        // 让新屏接管桌面，新开的程序才会落到超级屏上
+        if let Err(e) = crate::platform::set_primary_display(&name) {
+            log::warn!("super screen: set primary failed: {}", e);
+        }
+
+        // 按分辨率给一个合适的缩放，避免 3120x2080 下远端 UI 只有一半大
+        let dpi = Self::super_screen_dpi_percent(width);
+        if let Err(e) = crate::platform::set_display_dpi_percent(&name, dpi) {
+            log::warn!("super screen: set dpi {}% failed: {}", dpi, e);
+        }
+
+        // 主屏切换后重新取一次显示器列表，保证 x/y 等几何信息是最新的
+        let mut target = None;
+        for _ in 0..50 {
+            if let Ok(displays) = display_service::try_get_displays() {
+                if let Some(idx) = displays.iter().position(|d| d.name() == name) {
+                    target = Some(idx);
+                    break;
+                }
+            }
+            hbb_common::tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if target.is_none() {
+            log::warn!("super screen: virtual display {} not in display list", name);
+            self.refresh_video_display(None);
+            return;
+        }
+
+        // 只保留超级屏：把物理屏全部关掉（0x0 + 移出桌面）。
+        // 这样客户端显示菜单只剩 1 个，和 UU 的表现一致。
+        // 隐藏后桌面列表会重建，虚拟屏索引会从 1 变成 0，所以必须重新取索引。
+        if self.super_screen_hidden.is_empty() {
+            // ChangeDisplaySettingsEx 最多可能耗到 1 秒，放 blocking 池里，别卡住 tokio worker
+            let keep = name.clone();
+            self.super_screen_hidden =
+                match tokio::task::spawn_blocking(move || crate::platform::hide_physical_displays(&keep))
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        log::error!("super screen: hide physical displays task failed: {}", e);
+                        Vec::new()
+                    }
+                };
+            log::info!(
+                "super screen: hid {} physical display(s)",
+                self.super_screen_hidden.len()
+            );
+            target = None;
+            for _ in 0..30 {
+                if let Ok(displays) = display_service::try_get_displays() {
+                    if let Some(i) = displays.iter().position(|d| d.name() == name) {
+                        target = Some(i);
+                        break;
+                    }
+                }
+                hbb_common::tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let Some(idx) = target else {
+            log::warn!("super screen: virtual display {} lost after hiding physical", name);
+            // 已经隐藏了物理屏但没定位到虚拟屏：必须把物理屏放回来，
+            // 否则用户桌面会停在"只剩一块 0x0 屏"的状态。
+            if !self.super_screen_hidden.is_empty() {
+                let hidden = std::mem::take(&mut self.super_screen_hidden);
+                crate::platform::restore_hidden_displays(&hidden);
+            }
+            self.refresh_video_display(None);
+            return;
+        };
+
+        // 物理屏已经隐藏，没人看得到本地光标了。把系统光标换成全透明，
+        // 这样 DXGI 采集到的画面里不含光标，客户端显示自己的本地光标，
+        // 既拿到 DXGI 的高帧率，又只有一个零延迟的光标。
+        // 必须在 switch_display_to（重建采集）之前做，采集层要读这个状态。
+        if !crate::platform::hide_system_cursor() {
+            log::warn!(
+                "super screen: hide system cursor failed, capture will fall back to GDI (lower fps)"
+            );
+        }
+
+        if let Some(server) = self.server.upgrade() {
+            self.switch_display_to(idx, server);
+        }
+        self.refresh_video_display(Some(idx));
+        if let Some(msg) = video_service::make_display_changed_msg(idx, None, self.video_source()) {
+            self.send(msg).await;
+        }
+        log::info!(
+            "super screen: activated display {} ({}x{}) name={}",
+            idx,
+            width,
+            height,
+            name
+        );
+    }
+
+    /// 超级屏退出：优先整体回滚显示拓扑，失败时至少把主屏还回去。
+    #[cfg(windows)]
+    fn restore_super_screen_layout(&mut self) {
+        // 先把被隐藏的物理屏放回来，再做拓扑回滚。
+        // 顺序不能反：物理屏是 0x0 状态时，SetDisplayConfig 回滚快照会失败。
+        if !self.super_screen_hidden.is_empty() {
+            let hidden = std::mem::take(&mut self.super_screen_hidden);
+            log::info!(
+                "super screen: restoring {} hidden physical display(s)",
+                hidden.len()
+            );
+            crate::platform::restore_hidden_displays(&hidden);
+            // 给系统一点时间把显示器重新挂上
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        } else {
+            // 兜底：hide 的 spawn_blocking 可能已经执行完但连接任务被取消，
+            // 返回值丢了、内存列表还是空的。落盘记录里如果是本进程写的，按它恢复。
+            crate::platform::restore_persisted_hidden_if_owned_by_current_process();
+        }
+        let mut restored = false;
+        if let Some(snap) = self.super_screen_topology.take() {
+            match crate::platform::restore_display_topology(&snap) {
+                Ok(()) => restored = true,
+                Err(e) => {
+                    log::warn!("super screen: restore topology failed: {}", e);
+                    // 看门狗：设备刚移除时 SetDisplayConfig 可能连续失败，
+                    // 延迟重试，避免用户屏停在虚拟屏的布局上
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let snap = snap.clone();
+                        handle.spawn(async move {
+                            for _ in 0..3 {
+                                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                if crate::platform::restore_display_topology(&snap).is_ok() {
+                                    log::info!(
+                                        "super screen: topology restore watchdog succeeded"
+                                    );
+                                    return;
+                                }
+                            }
+                            log::error!("super screen: topology restore watchdog gave up");
+                        });
+                    }
+                }
+            }
+        }
+        if restored {
+            self.super_screen_prev_primary = None;
+        } else if let Some(name) = self.super_screen_prev_primary.take() {
+            if let Err(e) = crate::platform::set_primary_display(&name) {
+                log::warn!("super screen: restore primary failed: {}", e);
+            }
+        }
+        // 物理屏已经回来，把系统光标也还给用户。
+        // 放在最后做：拓扑回滚期间如果光标突然出现，可能又被 DXGI 抓进某一帧。
+        crate::platform::restore_system_cursor();
+    }
+
+    /// 按分辨率推一个缩放百分比：以 1600 逻辑像素宽为基准，按 25% 取整。
+    #[cfg(windows)]
+    fn super_screen_dpi_percent(width: u32) -> u32 {
+        (((width as f32 / 1600.0 * 100.0) / 25.0).round() as u32 * 25).clamp(100, 300)
     }
 
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
@@ -3639,13 +4104,27 @@ impl Connection {
                 if let Some(display) = displays.get(display_idx) {
                     let name = display.name();
                     #[cfg(windows)]
-                    if let Some(_ok) =
+                    if let Some(ok) =
                         virtual_display_manager::rustdesk_idd::change_resolution_if_is_virtual_display(
                             &name,
                             r.width as _,
                             r.height as _,
                         )
                     {
+                        // 只更新驱动的模式表不会切换桌面分辨率，需要显式应用一次
+                        if ok {
+                            if let Err(e) =
+                                crate::platform::change_resolution(&name, r.width as _, r.height as _)
+                            {
+                                log::error!(
+                                    "super screen: apply resolution '{}' to ({},{}) failed: {}",
+                                    &name,
+                                    r.width,
+                                    r.height,
+                                    e
+                                );
+                            }
+                        }
                         return;
                     }
                     #[allow(unused_mut)]
@@ -4091,6 +4570,7 @@ impl Connection {
             return;
         }
         self.closed = true;
+        log::info!("Connection::on_close() id={}, reason={}", self.inner.id(), reason);
         // If voice A,B -> C, and A,B has voice call
         // B disconnects, C will reset the voice call input.
         //
@@ -4116,6 +4596,18 @@ impl Connection {
         let data = ipc::Data::Close;
         self.tx_to_cm.send(data).ok();
         self.port_forward_socket.take();
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        {
+            // Plug out virtual displays created by this connection
+            for idx in self.vd_controller.close() {
+                if let Err(e) = virtual_display_manager::plug_out_monitor(idx, false, true) {
+                    log::warn!("Failed to plug out virtual display {} on close: {}", idx, e);
+                }
+            }
+            // 超级屏：连接结束时回滚显示拓扑
+            #[cfg(windows)]
+            self.restore_super_screen_layout();
+        }
     }
 
     // The `reason` should be consistent with `check_if_retry` if not empty
@@ -4298,6 +4790,7 @@ impl Connection {
         job.is_remote = true;
         job.conn_id = self.inner.id();
         self.read_jobs.push(job);
+        self.file_transfer_idle = false;
         self.file_timer = crate::rustdesk_interval(time::interval(MILLI1));
         let audit_path = if job_type == fs::JobType::Printer {
             "Remote print".to_owned()
@@ -5008,6 +5501,7 @@ impl FileRemoveLogControl {
 }
 
 fn start_wakelock_thread() -> std::sync::mpsc::Sender<(usize, usize)> {
+    // Check if we should keep awake during incoming sessions
     use crate::platform::{get_wakelock, WakeLock};
     let (tx, rx) = std::sync::mpsc::channel::<(usize, usize)>();
     std::thread::spawn(move || {
@@ -5016,9 +5510,15 @@ fn start_wakelock_thread() -> std::sync::mpsc::Sender<(usize, usize)> {
         loop {
             match rx.recv() {
                 Ok((conn_count, remote_count)) => {
-                    if conn_count == 0 {
-                        wakelock = None;
-                        log::info!("drop wakelock");
+                    let keep_awake = config::Config::get_bool_option(
+                        keys::OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS,
+                    );
+                    *WAKELOCK_KEEP_AWAKE_OPTION.lock().unwrap() = Some(keep_awake);
+                    if conn_count == 0 || !keep_awake {
+                        if wakelock.is_some() {
+                            wakelock = None;
+                            log::info!("drop wakelock");
+                        }
                     } else {
                         let mut display = remote_count > 0;
                         if let Some(_w) = wakelock.as_mut() {
@@ -5087,6 +5587,19 @@ impl Default for PortableState {
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        // Clean up virtual displays created by this connection.
+        // vd_controller.close() returns empty Vec if on_close() already ran.
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        {
+            for idx in self.vd_controller.close() {
+                if let Err(e) = virtual_display_manager::plug_out_monitor(idx, false, true) {
+                    log::warn!("Drop: Failed to plug out virtual display {}: {}", idx, e);
+                }
+            }
+            #[cfg(windows)]
+            self.restore_super_screen_layout();
+        }
+
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
 
@@ -5329,6 +5842,15 @@ mod raii {
                 .send((conn_count, remote_count)));
         }
 
+        pub fn check_wake_lock_on_setting_changed() {
+            let current =
+                config::Config::get_bool_option(keys::OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS);
+            let cached = *WAKELOCK_KEEP_AWAKE_OPTION.lock().unwrap();
+            if cached != Some(current) {
+                Self::check_wake_lock();
+            }
+        }
+
         #[cfg(windows)]
         pub fn non_port_forward_conn_count() -> usize {
             AUTHED_CONNS
@@ -5442,7 +5964,7 @@ mod raii {
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 display_service::restore_resolutions();
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 let _ = virtual_display_manager::reset_all();
                 #[cfg(target_os = "linux")]
                 scrap::wayland::pipewire::try_close_session();
@@ -5526,5 +6048,21 @@ mod test {
         assert!(Ipv6Addr::from_str("::1").is_ok());
         assert!(Ipv6Addr::from_str("127.0.0.1").is_err());
         assert!(Ipv6Addr::from_str("0").is_err());
+    }
+
+    #[test]
+    fn connection_sets_transition_flag_before_refresh() {
+        // Source-level: verify DISPLAY_IN_TRANSITION is set BEFORE OPTION_REFRESH
+        let src = include_str!("connection.rs");
+        let flag_pos = src
+            .find("DISPLAY_IN_TRANSITION.store(true")
+            .expect("connection.rs must set DISPLAY_IN_TRANSITION to true");
+        let refresh_pos = src
+            .find("video_service::OPTION_REFRESH")
+            .expect("connection.rs must reference OPTION_REFRESH");
+        assert!(
+            flag_pos < refresh_pos,
+            "DISPLAY_IN_TRANSITION must be set BEFORE OPTION_REFRESH to prevent cursor flicker"
+        );
     }
 }

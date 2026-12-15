@@ -16,7 +16,8 @@
 		<Icon Id="AppIcon" SourceFile="Resources\icon.ico" />
 
 		<!-- User Interface -->
-		<WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+		<!-- 许可协议按语言切换：en-us 用 License.rtf，zh-cn 用 License.zh-cn.rtf -->
+		<WixVariable Id="WixUILicenseRtf" Value="!(loc.WixUILicenseRtfFile)" />
 
 		<ui:WixUI Id="UI_MyInstallDialog" InstallDirectory="INSTALLFOLDER_INNER" />
 		<UIRef Id="WixUI_ErrorProgressText" />

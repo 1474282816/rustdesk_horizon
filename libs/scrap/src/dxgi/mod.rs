@@ -7,6 +7,7 @@ use winapi::{
     shared::{
         dxgi::*,
         dxgi1_2::*,
+        dxgi1_6::{IDXGIOutput6, DXGI_OUTPUT_DESC1, IID_IDXGIOutput6},
         dxgitype::*,
         minwindef::{DWORD, FALSE, TRUE, UINT},
         ntdef::LONG,
@@ -23,6 +24,7 @@ use winapi::{
 use crate::RotationMode::*;
 
 use crate::{AdapterDevice, Frame, PixelBuffer};
+use hbb_common::log;
 use std::ffi::c_void;
 
 pub struct ComPtr<T>(*mut T);
@@ -49,6 +51,11 @@ pub struct Capturer {
     fastlane: bool,
     surface: ComPtr<IDXGISurface>,
     texture: ComPtr<ID3D11Texture2D>,
+    // Cached staging texture to avoid per-frame GPU allocation.
+    // Reused across frames as long as dimensions match.
+    staging: ComPtr<ID3D11Texture2D>,
+    staging_width: u32,
+    staging_height: u32,
     width: usize,
     height: usize,
     rotated: Vec<u8>,
@@ -62,6 +69,13 @@ pub struct Capturer {
 
 impl Capturer {
     pub fn new(display: Display) -> io::Result<Capturer> {
+        if display.is_hdr() {
+            log::info!(
+                "DXGI: HDR output detected ({}x{}), capturing SDR-converted frames",
+                display.width(),
+                display.height()
+            );
+        }
         let mut device = ptr::null_mut();
         let mut context = ptr::null_mut();
         let mut duplication = ptr::null_mut();
@@ -164,6 +178,9 @@ impl Capturer {
             fastlane: desc.DesktopImageInSystemMemory == TRUE,
             surface: ComPtr(ptr::null_mut()),
             texture: ComPtr(ptr::null_mut()),
+            staging: ComPtr(ptr::null_mut()),
+            staging_width: 0,
+            staging_height: 0,
             width: display.width() as usize,
             height: display.height() as usize,
             display,
@@ -324,6 +341,12 @@ impl Capturer {
         self.gdi_capturer.take();
     }
 
+    pub fn cancel_captureblt(&mut self) {
+        if let Some(ref mut gdi) = self.gdi_capturer {
+            gdi.set_no_captureblt();
+        }
+    }
+
     #[cfg(feature = "vram")]
     pub fn set_output_texture(&mut self, texture: bool) {
         self.output_texture = texture;
@@ -365,27 +388,39 @@ impl Capturer {
         let mut texture_desc = mem::MaybeUninit::uninit().assume_init();
         (*texture.0).GetDesc(&mut texture_desc);
 
-        texture_desc.Usage = D3D11_USAGE_STAGING;
-        texture_desc.BindFlags = 0;
-        texture_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        texture_desc.MiscFlags = 0;
+        // Reuse cached staging texture if dimensions match, otherwise create a new one.
+        if self.staging.is_null()
+            || self.staging_width != texture_desc.Width
+            || self.staging_height != texture_desc.Height
+        {
+            texture_desc.Usage = D3D11_USAGE_STAGING;
+            texture_desc.BindFlags = 0;
+            texture_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            texture_desc.MiscFlags = 0;
 
-        let mut readable = ptr::null_mut();
-        wrap_hresult((*self.device.0).CreateTexture2D(
-            &mut texture_desc,
-            ptr::null(),
-            &mut readable,
-        ))?;
-        (*readable).SetEvictionPriority(DXGI_RESOURCE_PRIORITY_MAXIMUM);
-        let readable = ComPtr(readable);
+            let mut readable = ptr::null_mut();
+            wrap_hresult((*self.device.0).CreateTexture2D(
+                &mut texture_desc,
+                ptr::null(),
+                &mut readable,
+            ))?;
+            // Use normal priority to avoid competing with game textures for VRAM.
+            (*readable).SetEvictionPriority(DXGI_RESOURCE_PRIORITY_NORMAL);
 
+            self.staging = ComPtr(readable);
+            self.staging_width = texture_desc.Width;
+            self.staging_height = texture_desc.Height;
+        }
+
+        // Copy GPU texture to cached staging texture.
+        (*self.context.0).CopyResource(self.staging.0 as *mut _, texture.0 as *mut _);
+
+        // Get IDXGISurface interface for Map/Unmap.
         let mut surface = ptr::null_mut();
-        (*readable.0).QueryInterface(
+        (*self.staging.0).QueryInterface(
             &IID_IDXGISurface,
             &mut surface as *mut *mut _ as *mut *mut _,
         );
-
-        (*self.context.0).CopyResource(readable.0 as *mut _, texture.0 as *mut _);
 
         Ok(surface)
     }
@@ -657,6 +692,8 @@ impl Displays {
                 adapter: ComPtr(std::ptr::null_mut()),
                 desc: unsafe { std::mem::zeroed() },
                 gdi: true,
+                // GDI 回退路径拿不到 DXGI 颜色空间，按 SDR 处理
+                hdr: false,
             };
             disp.desc.DeviceName = d.DeviceName;
             #[allow(invalid_value)]
@@ -740,6 +777,26 @@ impl Displays {
             return None;
         }
 
+        // 判断这个输出是不是 HDR。IDXGIOutput6 只有 Win10 1703+ 才有，
+        // 拿不到就当 SDR，不影响老系统。
+        let mut hdr = false;
+        unsafe {
+            let mut out6: *mut IDXGIOutput6 = ptr::null_mut();
+            let hr = (*inner).QueryInterface(
+                &IID_IDXGIOutput6,
+                &mut out6 as *mut *mut _ as *mut *mut _,
+            );
+            if hr == 0 && !out6.is_null() {
+                let mut d1: DXGI_OUTPUT_DESC1 = mem::zeroed();
+                if (*out6).GetDesc1(&mut d1) == 0 {
+                    hdr = d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                        || d1.ColorSpace == DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020
+                        || d1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+                }
+                (*out6).Release();
+            }
+        }
+
         unsafe {
             (*self.adapter.0).AddRef();
         }
@@ -749,6 +806,7 @@ impl Displays {
             adapter: ComPtr(self.adapter.0),
             desc,
             gdi: false,
+            hdr,
         }))
     }
 }
@@ -780,11 +838,29 @@ impl Iterator for Displays {
     }
 }
 
+/// 是否有任意输出处于 HDR 模式。
+///
+/// 只做识别：Desktop Duplication 仍然按 BGRA8 抓 SDR 帧。
+/// 上层用它给控制端提示「源是 HDR、当前按 SDR 采集」。
+pub fn any_hdr_display() -> bool {
+    match Displays::new() {
+        Ok(displays) => displays.into_iter().any(|d| d.is_hdr()),
+        Err(_) => false,
+    }
+}
+
 pub struct Display {
     inner: ComPtr<IDXGIOutput1>,
     adapter: ComPtr<IDXGIAdapter1>,
     desc: DXGI_OUTPUT_DESC,
     gdi: bool,
+    /// 输出是否处于 HDR 模式（PQ / HLG / scRGB）。
+    ///
+    /// Desktop Duplication 目前只请求 BGRA8，Windows 会先做一遍
+    /// HDR→SDR 映射再交给我们，所以 HDR 屏幕上抓到的画面会偏灰。
+    /// 这里先把状态识别出来：日志里能看见，PeerInfo 也会带给控制端，
+    /// 后续做 FP16 采集 + tone mapping 时直接按这个标志切路径。
+    hdr: bool,
 }
 
 // optimized for updated region
@@ -829,6 +905,11 @@ impl Display {
 
     pub fn is_online(&self) -> bool {
         self.desc.AttachedToDesktop != 0
+    }
+
+    /// 该输出当前是否处于 HDR 模式。
+    pub fn is_hdr(&self) -> bool {
+        self.hdr
     }
 
     pub fn origin(&self) -> (LONG, LONG) {

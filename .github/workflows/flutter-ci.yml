@@ -1,7 +1,12 @@
-name: Full Flutter CI
+name: Fulldesk Flutter CI
 
 on:
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: "平台列表：windows,linux,android,ios,macos 或 all"
+        required: false
+        default: "all"
   pull_request:
     paths-ignore:
     - "docs/**"
@@ -9,6 +14,7 @@ on:
   push:
     branches:
       - master
+      - Dev
     paths-ignore:
       - ".github/**"
       - "docs/**"
@@ -22,3 +28,4 @@ jobs:
     uses: ./.github/workflows/flutter-build.yml
     with:
       upload-artifact: false
+      platforms: ${{ inputs.platforms || 'all' }}

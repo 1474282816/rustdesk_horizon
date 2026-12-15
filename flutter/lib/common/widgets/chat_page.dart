@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../mobile/pages/home_page.dart';
+import '../../mobile/widgets/uu_mobile.dart';
 
 enum ChatPageType {
   mobileMain,
@@ -113,20 +114,27 @@ class ChatPage extends StatelessWidget implements PageShape {
                         isDense: true,
                         hintText: translate('Write a message'),
                         filled: true,
-                        fillColor: Theme.of(context).colorScheme.background,
+                        fillColor: isAndroid
+                            ? UuMobileColors.surface2(context)
+                            : Theme.of(context).colorScheme.surface,
                         contentPadding: EdgeInsets.all(10),
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10.0),
-                          borderSide: const BorderSide(
+                          borderRadius: BorderRadius.circular(12.0),
+                          borderSide: BorderSide(
                             width: 1,
                             style: BorderStyle.solid,
+                            color: isAndroid
+                                ? UuMobileColors.border(context)
+                                : Colors.transparent,
                           ),
                         ),
                       ),
                       sendButtonBuilder: defaultSendButton(
                         padding:
                             EdgeInsets.symmetric(horizontal: 6, vertical: 0),
-                        color: MyTheme.accent,
+                        color: isAndroid
+                            ? UuMobileColors.primary
+                            : MyTheme.accent,
                         icon: Icons.send_rounded,
                       ),
                     ),
@@ -143,11 +151,17 @@ class ChatPage extends StatelessWidget implements PageShape {
                               : CrossAxisAlignment.start,
                           children: <Widget>[
                             Text(message.text,
-                                style: TextStyle(color: Colors.white)),
+                                style: TextStyle(
+                                  color: isAndroid && !isOwnMessage
+                                      ? UuMobileColors.text(context)
+                                      : Colors.white,
+                                )),
                             Text(
                               "${message.createdAt.hour}:${message.createdAt.minute.toString().padLeft(2, '0')}",
                               style: TextStyle(
-                                color: Colors.white,
+                                color: isAndroid && !isOwnMessage
+                                    ? UuMobileColors.textMuted(context)
+                                    : Colors.white,
                                 fontSize: 8,
                               ),
                             ).marginOnly(top: 3),
@@ -158,8 +172,13 @@ class ChatPage extends StatelessWidget implements PageShape {
                           (message, previousMessage, nextMessage) {
                         final isOwnMessage = message.user.id.isBlank!;
                         return defaultMessageDecoration(
-                          color:
-                              isOwnMessage ? MyTheme.accent : Colors.blueGrey,
+                          color: isAndroid
+                              ? (isOwnMessage
+                                  ? UuMobileColors.primary
+                                  : UuMobileColors.surface2(context))
+                              : (isOwnMessage
+                                  ? MyTheme.accent
+                                  : Colors.blueGrey),
                           borderTopLeft: 8,
                           borderTopRight: 8,
                           borderBottomRight: isOwnMessage ? 2 : 8,

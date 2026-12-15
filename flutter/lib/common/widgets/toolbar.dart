@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,202 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
+
+// ── Virtual Display resolution presets ──────────────────────────────────────
+
+class VdResolutionPreset {
+  final String label;
+  final int width;
+  final int height;
+  final String category;
+  const VdResolutionPreset(this.label, this.width, this.height, this.category);
+  String get resolution => '${width}x$height';
+}
+
+const String kVdResolutionAuto = 'auto';
+
+const List<VdResolutionPreset> kVdResolutionPresets = [
+  // Monitors
+  VdResolutionPreset('4K UHD', 3840, 2160, 'Monitor'),
+  VdResolutionPreset('QHD (1440p)', 2560, 1440, 'Monitor'),
+  VdResolutionPreset('Full HD (1080p)', 1920, 1080, 'Monitor'),
+  VdResolutionPreset('WUXGA', 1920, 1200, 'Monitor'),
+  VdResolutionPreset('HD (720p)', 1280, 720, 'Monitor'),
+  // Tablets
+  VdResolutionPreset('iPad Pro 12.9"', 2732, 2048, 'Tablet'),
+  VdResolutionPreset('iPad Pro 11"', 2388, 1668, 'Tablet'),
+  VdResolutionPreset('iPad Air / iPad 10', 2360, 1640, 'Tablet'),
+  VdResolutionPreset('iPad Mini 6', 2266, 1488, 'Tablet'),
+  VdResolutionPreset('Galaxy Tab S9 Ultra', 2800, 1752, 'Tablet'),
+  VdResolutionPreset('Galaxy Tab S9+', 2560, 1600, 'Tablet'),
+  // UltraWide
+  VdResolutionPreset('UltraWide QHD', 3440, 1440, 'UltraWide'),
+];
+
+/// Per-peer selected VD resolution (transient, not persisted).
+final Map<String, String> _vdSelectedResolution = {};
+
+String _getVdResolution(String peerId) =>
+    _vdSelectedResolution[peerId] ?? kVdResolutionAuto;
+
+void _setVdResolution(String peerId, String resolution) {
+  _vdSelectedResolution[peerId] = resolution;
+}
+
+/// 取客户端主显示器的物理像素分辨率（不受系统缩放影响）。
+/// 超级屏要的是 1:1 超采样，所以不能用逻辑分辨率；
+/// 拿不到时返回空串，服务端会退回默认 1920x1080。
+String clientPrimaryResolution() {
+  try {
+    // 优先取当前窗口所在显示器（多屏时窗口在副屏也能对上）
+    final viewDisplay = ui.PlatformDispatcher.instance.implicitView?.display;
+    if (viewDisplay != null) {
+      final w = viewDisplay.size.width.round();
+      final h = viewDisplay.size.height.round();
+      if (w > 0 && h > 0) return '${w}x$h';
+    }
+  } catch (_) {}
+  try {
+    final displays = ui.PlatformDispatcher.instance.displays;
+    if (displays.isNotEmpty) {
+      final size = displays.first.size;
+      final w = size.width.round();
+      final h = size.height.round();
+      if (w > 0 && h > 0) return '${w}x$h';
+    }
+  } catch (_) {}
+  try {
+    final size = ui.PlatformDispatcher.instance.views.first.physicalSize;
+    final w = size.width.round();
+    final h = size.height.round();
+    if (w > 0 && h > 0) return '${w}x$h';
+  } catch (_) {}
+  return '';
+}
+
+// ── Resolution picker widget ────────────────────────────────────────────────
+
+Widget _buildVdResolutionPicker({
+  required FFI ffi,
+  required String id,
+  VoidCallback? clickCallBack,
+}) {
+  final currentRes = _getVdResolution(id);
+  final currentLabel = currentRes == kVdResolutionAuto
+      ? translate('Auto')
+      : kVdResolutionPresets
+                .where((p) => p.resolution == currentRes)
+                .map((p) => '${p.label} (${p.resolution})')
+                .firstOrNull ??
+            currentRes;
+
+  if (isDesktop || isWebDesktop) {
+    return _buildVdResolutionSubmenuDesktop(
+      id: id,
+      currentRes: currentRes,
+      currentLabel: currentLabel,
+      clickCallBack: clickCallBack,
+    );
+  } else {
+    return _buildVdResolutionExpansionMobile(
+      id: id,
+      currentRes: currentRes,
+      currentLabel: currentLabel,
+      clickCallBack: clickCallBack,
+    );
+  }
+}
+
+Widget _buildVdResolutionSubmenuDesktop({
+  required String id,
+  required String currentRes,
+  required String currentLabel,
+  VoidCallback? clickCallBack,
+}) {
+  final items = <Widget>[];
+
+  // "Auto" option
+  items.add(RadioMenuButton<String>(
+    value: kVdResolutionAuto,
+    groupValue: currentRes,
+    closeOnActivate: true,
+    onChanged: (val) {
+      if (val != null) _setVdResolution(id, val);
+      clickCallBack?.call();
+    },
+    child: Text(translate('Auto')),
+  ));
+
+  // Preset groups
+  String? lastCat;
+  for (final p in kVdResolutionPresets) {
+    if (p.category != lastCat) {
+      items.add(const Divider());
+      lastCat = p.category;
+    }
+    items.add(RadioMenuButton<String>(
+      value: p.resolution,
+      groupValue: currentRes,
+      closeOnActivate: true,
+      onChanged: (val) {
+        if (val != null) _setVdResolution(id, val);
+        clickCallBack?.call();
+      },
+      child: Text('${p.label}  ${p.resolution}'),
+    ));
+  }
+
+  return SubmenuButton(
+    menuChildren: items,
+    child: Text('${translate("Resolution")}: $currentLabel'),
+  );
+}
+
+Widget _buildVdResolutionExpansionMobile({
+  required String id,
+  required String currentRes,
+  required String currentLabel,
+  VoidCallback? clickCallBack,
+}) {
+  final tiles = <Widget>[];
+  tiles.add(RadioListTile<String>(
+    value: kVdResolutionAuto,
+    groupValue: currentRes,
+    title: Text(translate('Auto')),
+    dense: true,
+    onChanged: (val) {
+      if (val != null) _setVdResolution(id, val);
+      clickCallBack?.call();
+    },
+  ));
+  String? lastCat;
+  for (final p in kVdResolutionPresets) {
+    if (p.category != lastCat) {
+      tiles.add(Padding(
+        padding: const EdgeInsets.only(left: 16, top: 8, bottom: 4),
+        child: Text(p.category,
+            style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      ));
+      lastCat = p.category;
+    }
+    tiles.add(RadioListTile<String>(
+      value: p.resolution,
+      groupValue: currentRes,
+      title: Text('${p.label}  ${p.resolution}'),
+      dense: true,
+      onChanged: (val) {
+        if (val != null) _setVdResolution(id, val);
+        clickCallBack?.call();
+      },
+    ));
+  }
+  return ExpansionTile(
+    title: Text('${translate("Resolution")}: $currentLabel'),
+    children: tiles,
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 bool isEditOsPassword = false;
 
@@ -376,6 +573,11 @@ Future<List<TRadioMenu<String>>> toolbarViewStyle(
     TRadioMenu<String>(
         child: Text(translate('Scale adaptive')),
         value: kRemoteViewStyleAdaptive,
+        groupValue: groupValue,
+        onChanged: onChanged),
+    TRadioMenu<String>(
+        child: Text(translate('Scale native')),
+        value: kRemoteViewStyleNative,
         groupValue: groupValue,
         onChanged: onChanged),
     TRadioMenu<String>(
@@ -920,14 +1122,140 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
   return v;
 }
 
+/// Toggle a virtual display, sending the device's physical resolution first
+/// on mobile so the server creates the VD at the correct aspect ratio.
+Future<void> toggleVirtualDisplayWithResolution({
+  required SessionID sessionId,
+  required int index,
+  required bool on,
+  String? peerId,
+}) async {
+  if (on && (isAndroid || isIOS)) {
+    Size physicalSize = Size.zero;
+    String source = 'none';
+
+    // Method 1: Display.size from PlatformDispatcher (native display resolution)
+    try {
+      final displays = ui.PlatformDispatcher.instance.displays;
+      if (displays.isNotEmpty) {
+        physicalSize = displays.first.size;
+        source = 'Display.size';
+      }
+    } catch (_) {}
+
+    // Method 2: FlutterView.physicalSize
+    if (physicalSize == Size.zero) {
+      try {
+        final views = ui.PlatformDispatcher.instance.views;
+        if (views.isNotEmpty) {
+          physicalSize = views.first.physicalSize;
+          source = 'FlutterView.physicalSize';
+        }
+      } catch (_) {}
+    }
+
+    // Method 3: deprecated ui.window.physicalSize
+    if (physicalSize == Size.zero) {
+      physicalSize = ui.window.physicalSize;
+      source = 'ui.window.physicalSize';
+    }
+
+    debugPrint("VD: physicalSize=$physicalSize (source=$source)");
+
+    final pw = physicalSize.width.toInt();
+    final ph = physicalSize.height.toInt();
+    // Force landscape: use the larger dimension as width
+    final w = pw > ph ? pw : ph;
+    final h = pw > ph ? ph : pw;
+    if (w > 0 && h > 0) {
+      debugPrint("VD: sending #vd_res ${w}x$h (raw=${pw}x$ph)");
+      bind.sessionSendChat(sessionId: sessionId, text: "#vd_res ${w}x$h");
+      await Future.delayed(const Duration(milliseconds: 500));
+    } else {
+      debugPrint("VD: WARNING physicalSize is zero, skipping #vd_res");
+    }
+  } else if (on) {
+    // 桌面端：Auto 时取本机主屏物理分辨率，实现"跟随本机"的超级屏
+    final selectedRes =
+        peerId == null ? kVdResolutionAuto : _getVdResolution(peerId);
+    final res = selectedRes == kVdResolutionAuto
+        ? clientPrimaryResolution()
+        : selectedRes;
+    if (res.isNotEmpty) {
+      debugPrint(
+          "VD: sending #vd_res $res (auto=${selectedRes == kVdResolutionAuto})");
+      bind.sessionSendChat(sessionId: sessionId, text: "#vd_res $res");
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
+  }
+  bind.sessionToggleVirtualDisplay(sessionId: sessionId, index: index, on: on);
+}
+
+/// 超级屏是否可用：独立功能，只对 RustDesk IDD 虚拟屏生效。
+///
+/// 和 `showVirtualDisplayMenu` 的区别：超级屏是 Windows + RustDesk IDD 专属，
+/// EVDI / CGVirtual / Amyuni 都没有这个能力（它们没有"独占桌面"这套逻辑）。
+bool showSuperScreenMenu(FFI ffi) {
+  final pi = ffi.ffiModel.pi;
+  if (pi.platform != kPeerPlatformWindows) return false;
+  if (!pi.isInstalled) return false;
+  return pi.isRustDeskIdd;
+}
+
+/// 超级屏是否已开启（RustDesk IDD 的 1 号虚拟屏 == 超级屏）。
+bool isSuperScreenOn(FFI ffi) =>
+    ffi.ffiModel.pi.RustDeskVirtualDisplays.contains(1);
+
+/// 独立"超级屏"菜单项的子项：分辨率选择 + 开关。
+///
+/// 从"虚拟显示器"里拆出来，是因为它是完全不同的使用场景：
+/// 虚拟显示器 = 给被控机加一块扩展屏；
+/// 超级屏     = 把被控机桌面整个搬到一块按客户端分辨率生成的屏上（独占）。
+List<Widget> getSuperScreenMenuChildren(
+    FFI ffi, String id, VoidCallback? clickCallBack) {
+  if (!showSuperScreenMenu(ffi)) return [];
+  final privacyModeState = PrivacyModeState.find(id);
+  return [
+    _buildVdResolutionPicker(ffi: ffi, id: id, clickCallBack: clickCallBack),
+    const Divider(),
+    Obx(() => CkbMenuButton(
+          value: isSuperScreenOn(ffi),
+          onChanged: privacyModeState.isNotEmpty
+              ? null
+              : (bool? value) async {
+                  if (value == null) return;
+                  await toggleVirtualDisplayWithResolution(
+                    sessionId: ffi.sessionId,
+                    index: 1,
+                    on: value,
+                    peerId: id,
+                  );
+                  clickCallBack?.call();
+                },
+          child: Text(translate('Super screen')),
+          ffi: ffi,
+        )),
+  ];
+}
+
 bool showVirtualDisplayMenu(FFI ffi) {
-  if (ffi.ffiModel.pi.platform != kPeerPlatformWindows) {
+  final pi = ffi.ffiModel.pi;
+  // Linux with EVDI
+  if (pi.platform == kPeerPlatformLinux && pi.isEvdi) {
+    return true;
+  }
+  // macOS with CGVirtualDisplay
+  if (pi.platform == kPeerPlatformMacOS && pi.isCgVirtual) {
+    return true;
+  }
+  // Windows with IDD
+  if (pi.platform != kPeerPlatformWindows) {
     return false;
   }
-  if (!ffi.ffiModel.pi.isInstalled) {
+  if (!pi.isInstalled) {
     return false;
   }
-  if (ffi.ffiModel.pi.isRustDeskIdd || ffi.ffiModel.pi.isAmyuniIdd) {
+  if (pi.isRustDeskIdd || pi.isAmyuniIdd) {
     return true;
   }
   return false;
@@ -940,18 +1268,92 @@ List<Widget> getVirtualDisplayMenuChildren(
   }
   final pi = ffi.ffiModel.pi;
   final privacyModeState = PrivacyModeState.find(id);
+  if (pi.isEvdi) {
+    final count = ffi.ffiModel.pi.evdiVirtualDisplayCount;
+    final children = <Widget>[
+      _buildVdResolutionPicker(
+          ffi: ffi, id: id, clickCallBack: clickCallBack),
+      const Divider(),
+      Obx(() => Row(
+            children: [
+              TextButton(
+                onPressed: privacyModeState.isNotEmpty || count == 0
+                    ? null
+                    : () {
+                        bind.sessionToggleVirtualDisplay(
+                            sessionId: ffi.sessionId, index: 0, on: false);
+                        clickCallBack?.call();
+                      },
+                child: Icon(Icons.remove),
+              ),
+              Text(count.toString()),
+              TextButton(
+                onPressed: privacyModeState.isNotEmpty || count == kMaxVirtualDisplayCount
+                    ? null
+                    : () async {
+                        await toggleVirtualDisplayWithResolution(
+                            sessionId: ffi.sessionId,
+                            index: 0,
+                            on: true,
+                            peerId: id);
+                        clickCallBack?.call();
+                      },
+                child: Icon(Icons.add),
+              ),
+            ],
+          )),
+      Divider(),
+      Obx(() => MenuButton(
+            onPressed: privacyModeState.isNotEmpty || count == 0
+                ? null
+                : () {
+                    bind.sessionToggleVirtualDisplay(
+                        sessionId: ffi.sessionId,
+                        index: kAllVirtualDisplay,
+                        on: false);
+                    clickCallBack?.call();
+                  },
+            ffi: ffi,
+            child: Text(translate('Plug out all')),
+          )),
+      Divider(),
+      CkbMenuButton(
+        value: bind.sessionGetToggleOptionSync(
+            sessionId: ffi.sessionId, arg: kOptionAutoVirtualDisplay),
+        onChanged: (bool? value) {
+          if (value != null) {
+            bind.sessionToggleOption(
+                sessionId: ffi.sessionId, value: kOptionAutoVirtualDisplay);
+            clickCallBack?.call();
+          }
+        },
+        child: Text(translate('Auto virtual display on connect')),
+        ffi: ffi,
+      ),
+    ];
+    return children;
+  }
   if (pi.isRustDeskIdd) {
     final virtualDisplays = ffi.ffiModel.pi.RustDeskVirtualDisplays;
-    final children = <Widget>[];
-    for (var i = 0; i < kMaxVirtualDisplayCount; i++) {
+    final children = <Widget>[
+      _buildVdResolutionPicker(
+          ffi: ffi, id: id, clickCallBack: clickCallBack),
+      const Divider(),
+    ];
+    // 超级屏已经提到外层独立菜单（见 getSuperScreenMenuChildren），
+    // 这里只列普通虚拟屏，索引仍然从 2 开始（1 被超级屏占用）。
+    for (var i = 1; i < kMaxVirtualDisplayCount; i++) {
       children.add(Obx(() => CkbMenuButton(
             value: virtualDisplays.contains(i + 1),
             onChanged: privacyModeState.isNotEmpty
                 ? null
                 : (bool? value) async {
                     if (value != null) {
-                      bind.sessionToggleVirtualDisplay(
-                          sessionId: ffi.sessionId, index: i + 1, on: value);
+                      await toggleVirtualDisplayWithResolution(
+                          sessionId: ffi.sessionId,
+                          index: i + 1,
+                          on: value,
+                          peerId: id);
                       clickCallBack?.call();
                     }
                   },
@@ -978,6 +1380,9 @@ List<Widget> getVirtualDisplayMenuChildren(
   if (pi.isAmyuniIdd) {
     final count = ffi.ffiModel.pi.amyuniVirtualDisplayCount;
     final children = <Widget>[
+      _buildVdResolutionPicker(
+          ffi: ffi, id: id, clickCallBack: clickCallBack),
+      const Divider(),
       Obx(() => Row(
             children: [
               TextButton(
@@ -994,9 +1399,12 @@ List<Widget> getVirtualDisplayMenuChildren(
               TextButton(
                 onPressed: privacyModeState.isNotEmpty || count == 4
                     ? null
-                    : () {
-                        bind.sessionToggleVirtualDisplay(
-                            sessionId: ffi.sessionId, index: 0, on: true);
+                    : () async {
+                        await toggleVirtualDisplayWithResolution(
+                            sessionId: ffi.sessionId,
+                            index: 0,
+                            on: true,
+                            peerId: id);
                         clickCallBack?.call();
                       },
                 child: Icon(Icons.add),
@@ -1017,6 +1425,86 @@ List<Widget> getVirtualDisplayMenuChildren(
             ffi: ffi,
             child: Text(translate('Plug out all')),
           )),
+      Divider(),
+      CkbMenuButton(
+        value: bind.sessionGetToggleOptionSync(
+            sessionId: ffi.sessionId, arg: kOptionAutoVirtualDisplay),
+        onChanged: (bool? value) {
+          if (value != null) {
+            bind.sessionToggleOption(
+                sessionId: ffi.sessionId, value: kOptionAutoVirtualDisplay);
+            clickCallBack?.call();
+          }
+        },
+        child: Text(translate('Auto virtual display on connect')),
+        ffi: ffi,
+      ),
+    ];
+    return children;
+  }
+  if (pi.isCgVirtual) {
+    final count = ffi.ffiModel.pi.cgVirtualDisplayCount;
+    final children = <Widget>[
+      _buildVdResolutionPicker(
+          ffi: ffi, id: id, clickCallBack: clickCallBack),
+      const Divider(),
+      Obx(() => Row(
+            children: [
+              TextButton(
+                onPressed: privacyModeState.isNotEmpty || count == 0
+                    ? null
+                    : () {
+                        bind.sessionToggleVirtualDisplay(
+                            sessionId: ffi.sessionId, index: 0, on: false);
+                        clickCallBack?.call();
+                      },
+                child: Icon(Icons.remove),
+              ),
+              Text(count.toString()),
+              TextButton(
+                onPressed:
+                    privacyModeState.isNotEmpty || count == kMaxVirtualDisplayCount
+                        ? null
+                        : () async {
+                            await toggleVirtualDisplayWithResolution(
+                                sessionId: ffi.sessionId,
+                                index: 0,
+                                on: true,
+                                peerId: id);
+                            clickCallBack?.call();
+                          },
+                child: Icon(Icons.add),
+              ),
+            ],
+          )),
+      Divider(),
+      Obx(() => MenuButton(
+            onPressed: privacyModeState.isNotEmpty || count == 0
+                ? null
+                : () {
+                    bind.sessionToggleVirtualDisplay(
+                        sessionId: ffi.sessionId,
+                        index: kAllVirtualDisplay,
+                        on: false);
+                    clickCallBack?.call();
+                  },
+            ffi: ffi,
+            child: Text(translate('Plug out all')),
+          )),
+      Divider(),
+      CkbMenuButton(
+        value: bind.sessionGetToggleOptionSync(
+            sessionId: ffi.sessionId, arg: kOptionAutoVirtualDisplay),
+        onChanged: (bool? value) {
+          if (value != null) {
+            bind.sessionToggleOption(
+                sessionId: ffi.sessionId, value: kOptionAutoVirtualDisplay);
+            clickCallBack?.call();
+          }
+        },
+        child: Text(translate('Auto virtual display on connect')),
+        ffi: ffi,
+      ),
     ];
     return children;
   }

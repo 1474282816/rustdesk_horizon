@@ -1,5 +1,5 @@
 use crate::{common::do_check_software_update, hbbs_http::create_http_client_with_url};
-use hbb_common::{bail, config, log, ResultType};
+use hbb_common::{anyhow, bail, config, log, ResultType};
 use std::{
     io::Write,
     path::PathBuf,
@@ -123,7 +123,7 @@ fn check_update(manually: bool) -> ResultType<()> {
     if !(manually || config::Config::get_bool_option(config::keys::OPTION_ALLOW_AUTO_UPDATE)) {
         return Ok(());
     }
-    if !do_check_software_update().is_ok() {
+    if do_check_software_update().is_err() {
         // ignore
         return Ok(());
     }
@@ -133,59 +133,84 @@ fn check_update(manually: bool) -> ResultType<()> {
         log::debug!("No update available.");
     } else {
         let download_url = update_url.replace("tag", "download");
-        let version = download_url.split('/').last().unwrap_or_default();
+        // tag 是 v1.0.1，资产名不带 v；不剥前缀的话下载地址会 404
+        let version = download_url
+            .split('/')
+            .last()
+            .unwrap_or_default()
+            .trim_start_matches('v')
+            .to_string();
         #[cfg(target_os = "windows")]
         let download_url = if cfg!(feature = "flutter") {
+            // 前缀必须是 fulldesk-，和 CI 产物命名一致
             format!(
-                "{}/rustdesk-{}-x86_64.{}",
+                "{}/fulldesk-{}-x86_64.{}",
                 download_url,
                 version,
                 if is_msi { "msi" } else { "exe" }
             )
         } else {
-            format!("{}/rustdesk-{}-x86-sciter.exe", download_url, version)
+            format!("{}/fulldesk-{}-x86-sciter.exe", download_url, version)
         };
         log::debug!("New version available: {}", &version);
-        let client = create_http_client_with_url(&download_url);
         let Some(file_path) = get_download_file_from_url(&download_url) else {
             bail!("Failed to get the file path from the URL: {}", download_url);
         };
+        // 下载也要支持镜像：检测能过但下载连不上 GitHub 一样白搭。
+        // 候选顺序和 common::update_source_urls 保持一致。
+        let candidates = download_url_candidates(&download_url);
         let mut is_file_exists = false;
-        if file_path.exists() {
-            // Check if the file size is the same as the server file size
-            // If the file size is the same, we don't need to download it again.
-            let file_size = std::fs::metadata(&file_path)?.len();
-            let response = client.head(&download_url).send()?;
-            if !response.status().is_success() {
-                bail!("Failed to get the file size: {}", response.status());
+        let mut last_err: Option<anyhow::Error> = None;
+        for url in candidates.iter() {
+            let client = create_http_client_with_url(url);
+            // 已有同尺寸文件就跳过下载
+            if file_path.exists() {
+                let file_size = std::fs::metadata(&file_path)?.len();
+                if let Ok(response) = client.head(url).send() {
+                    let total_size = response
+                        .headers()
+                        .get(reqwest::header::CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse::<u64>().ok());
+                    if Some(file_size) == total_size {
+                        is_file_exists = true;
+                        break;
+                    }
+                }
+                std::fs::remove_file(&file_path).ok();
             }
-            let total_size = response
-                .headers()
-                .get(reqwest::header::CONTENT_LENGTH)
-                .and_then(|ct_len| ct_len.to_str().ok())
-                .and_then(|ct_len| ct_len.parse::<u64>().ok());
-            let Some(total_size) = total_size else {
-                bail!("Failed to get content length");
-            };
-            if file_size == total_size {
-                is_file_exists = true;
-            } else {
-                std::fs::remove_file(&file_path)?;
+            match client.get(url).send() {
+                Ok(response) if response.status().is_success() => {
+                    match response.bytes() {
+                        Ok(data) => {
+                            let mut file = std::fs::File::create(&file_path)?;
+                            file.write_all(&data)?;
+                            log::info!("downloaded update from {}", url);
+                            last_err = None;
+                            break;
+                        }
+                        Err(e) => {
+                            log::warn!("read body from {} failed: {}", url, e);
+                            last_err = Some(e.into());
+                        }
+                    }
+                }
+                Ok(response) => {
+                    log::warn!("download from {} failed: {}", url, response.status());
+                    last_err = Some(anyhow::anyhow!("HTTP {}", response.status()));
+                }
+                Err(e) => {
+                    log::warn!("download from {} failed: {}", url, e);
+                    last_err = Some(e.into());
+                }
             }
         }
         if !is_file_exists {
-            let response = client.get(&download_url).send()?;
-            if !response.status().is_success() {
-                bail!(
-                    "Failed to download the new version file: {}",
-                    response.status()
-                );
+            if let Some(e) = last_err {
+                bail!("all download sources failed, last: {}", e);
             }
-            let file_data = response.bytes()?;
-            let mut file = std::fs::File::create(&file_path)?;
-            file.write_all(&file_data)?;
         }
-        // We have checked if the `conns`` is empty before, but we need to check again.
+        // We have checked if the `conns` is empty before, but we need to check again.
         // No need to care about the downloaded file here, because it's rare case that the `conns` are empty
         // before the download, but not empty after the download.
         if has_no_active_conns() {
@@ -250,4 +275,39 @@ fn update_new_version(is_msi: bool, version: &str, file_path: &PathBuf) {
 pub fn get_download_file_from_url(url: &str) -> Option<PathBuf> {
     let filename = url.split('/').last()?;
     Some(std::env::temp_dir().join(filename))
+}
+
+/// 给出下载地址的候选列表（GitHub 直连 + 各镜像）。
+///
+/// auto 模式下优先用更新检查测速胜出的镜像，其次直连，再兜底其它镜像。
+/// 反代只是把 github.com 前缀换成镜像域名，路径原样保留。
+pub(crate) fn download_url_candidates(url: &str) -> Vec<String> {
+    use hbb_common::config::LocalConfig;
+    let mut out = Vec::new();
+    // 与 common::update_source_candidates 的镜像选择保持一致
+    let source = LocalConfig::get_option(crate::common::OPTION_UPDATE_SOURCE);
+    if source == "github" {
+        return vec![url.to_string()];
+    }
+    if let Some(prefix) = crate::common::update_mirror_prefix(&source) {
+        // 用户指定了单一镜像，只试它
+        if url.contains("github.com") {
+            out.push(format!("{}{}", prefix, url));
+        } else {
+            out.push(url.to_string());
+        }
+        return out;
+    }
+    // auto：测速胜出的镜像排最前，然后直连，最后兜底其它镜像
+    if let Some(pref) = crate::common::preferred_update_prefix() {
+        out.push(format!("{}{}", pref, url));
+    }
+    out.push(url.to_string());
+    for (_, p) in crate::common::UPDATE_MIRRORS {
+        let cand = format!("{}{}", p, url);
+        if !out.contains(&cand) {
+            out.push(cand);
+        }
+    }
+    out
 }

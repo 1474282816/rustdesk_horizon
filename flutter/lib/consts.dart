@@ -25,9 +25,13 @@ const String kPlatformAdditionsRustDeskVirtualDisplays =
     "rustdesk_virtual_displays";
 const String kPlatformAdditionsAmyuniVirtualDisplays =
     "amyuni_virtual_displays";
+const String kPlatformAdditionsEvdiVirtualDisplays =
+    "evdi_virtual_displays";
 const String kPlatformAdditionsHasFileClipboard = "has_file_clipboard";
 const String kPlatformAdditionsSupportedPrivacyModeImpl =
     "supported_privacy_mode_impl";
+
+const String kOptionAutoVirtualDisplay = 'auto-virtual-display';
 
 const String kPeerPlatformWindows = "Windows";
 const String kPeerPlatformLinux = "Linux";
@@ -146,11 +150,15 @@ const String kOptionPeerTabIndex = "peer-tab-index";
 const String kOptionPeerTabOrder = "peer-tab-order";
 const String kOptionPeerTabVisible = "peer-tab-visible";
 const String kOptionPeerCardUiType = "peer-card-ui-type";
+/// UU 风格主界面布局开关：写 'N' 回退到 RustDesk 原本布局
+const String kOptionUuLayout = "uu-layout";
 const String kOptionCurrentAbName = "current-ab-name";
 const String kOptionEnableConfirmClosingTabs = "enable-confirm-closing-tabs";
 const String kOptionAllowAlwaysSoftwareRender = "allow-always-software-render";
 const String kOptionEnableCheckUpdate = "enable-check-update";
 const String kOptionAllowAutoUpdate = "allow-auto-update";
+/// 更新源：auto / github / 镜像域名（如 gh-proxy.com）
+const String kOptionUpdateSource = "update-source";
 const String kOptionAllowLinuxHeadless = "allow-linux-headless";
 const String kOptionAllowRemoveWallpaper = "allow-remove-wallpaper";
 const String kOptionStopService = "stop-service";
@@ -162,6 +170,16 @@ const String kOptionEnableTrustedDevices = "enable-trusted-devices";
 const String kOptionShowVirtualMouse = "show-virtual-mouse";
 const String kOptionVirtualMouseScale = "virtual-mouse-scale";
 const String kOptionShowVirtualJoystick = "show-virtual-joystick";
+const String kOptionHideLocalCursor = "hide-local-cursor";
+const String kOptionHideLocalCursorMouse = "hide-local-cursor-mouse";
+const String kOptionHideLocalCursorTouch = "hide-local-cursor-touch";
+const String kOptionHideRemoteCursorMouse = "hide-remote-cursor-mouse";
+const String kOptionHideRemoteCursorTouch = "hide-remote-cursor-touch";
+const String kOptionAccentColor = "accent-color";
+const String kOptionSoberTheme = "sober-theme";
+const String kOptionAutoOpenKeyboard = "auto-open-keyboard";
+const String kOptionAutoRotation = "auto-rotation";
+const String kOptionShowKeyHelpPanel = "show-key-help-panel";
 const String kOptionAllowAskForNoteAtEndOfConnection = "allow-ask-for-note";
 const String kOptionEnableShowTerminalExtraKeys = "enable-show-terminal-extra-keys";
 
@@ -193,6 +211,9 @@ const String kOptionToggleShowMyCursor = "show-my-cursor";
 const String kOptionDisableFloatingWindow = "disable-floating-window";
 
 const String kOptionKeepScreenOn = "keep-screen-on";
+
+const String kOptionKeepAwakeDuringIncomingSessions = "keep-awake-during-incoming-sessions";
+const String kOptionKeepAwakeDuringOutgoingSessions = "keep-awake-during-outgoing-sessions";
 
 const String kOptionShowMobileAction = "showMobileActions";
 
@@ -358,6 +379,9 @@ const kRemoteViewStyleAdaptive = 'adaptive';
 
 /// [kRemoteViewStyleCustom] Show remote image at a user-defined scale percent.
 const kRemoteViewStyleCustom = 'custom';
+
+/// [kRemoteViewStyleNative] Show remote image at native aspect ratio.
+const kRemoteViewStyleNative = 'native';
 
 /// [kRemoteScrollStyleAuto] Scroll image auto by position.
 const kRemoteScrollStyleAuto = 'scrollauto';
