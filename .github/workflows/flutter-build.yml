@@ -1116,6 +1116,23 @@ jobs:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
         run: |
           export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
+          # Maven Central 在 CI 上会 429（Flutter SDK 的 gradle 插件直接写死了 mavenCentral），
+          # 用 init 脚本把阿里云镜像换到 repositories 最前面。
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/mirrors.gradle" <<'EOF'
+          settingsEvaluated { settings ->
+              try {
+                  def repos = settings.dependencyResolutionManagement.repositories
+                  repos.clear()
+                  repos.maven { url 'https://maven.aliyun.com/repository/google' }
+                  repos.maven { url 'https://maven.aliyun.com/repository/central' }
+                  repos.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+                  repos.mavenCentral()
+              } catch (Exception e) {
+                  println "mirror init skipped: $e"
+              }
+          }
+          EOF
           # Increase Gradle JVM memory for CI builds
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
           # temporary use debug sign config
@@ -1325,6 +1342,23 @@ jobs:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
         run: |
           export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
+          # Maven Central 在 CI 上会 429（Flutter SDK 的 gradle 插件直接写死了 mavenCentral），
+          # 用 init 脚本把阿里云镜像换到 repositories 最前面。
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/mirrors.gradle" <<'EOF'
+          settingsEvaluated { settings ->
+              try {
+                  def repos = settings.dependencyResolutionManagement.repositories
+                  repos.clear()
+                  repos.maven { url 'https://maven.aliyun.com/repository/google' }
+                  repos.maven { url 'https://maven.aliyun.com/repository/central' }
+                  repos.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+                  repos.mavenCentral()
+              } catch (Exception e) {
+                  println "mirror init skipped: $e"
+              }
+          }
+          EOF
           # Increase Gradle JVM memory for CI builds
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
           # temporary use debug sign config
