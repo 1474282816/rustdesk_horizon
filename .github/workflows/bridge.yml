@@ -32,16 +32,10 @@ jobs:
               flutter-version: "3.22.3",
               artifact-name: "bridge-artifact",
             }
-          # Dedicated bridge for the Flutter 3.44 builds (Windows/macOS arm64, Linux riscv64); runs in parallel.
-          # Its lock comes from .github/patches/flutter_3.44_pubspec.lock.diff (see the header of
-          # apply_flutter_3.44_source_patches.sh before changing flutter-version).
-          - {
-              target: x86_64-unknown-linux-gnu,
-              os: ubuntu-22.04,
-              extra-build-args: "",
-              flutter-version: "3.44.9",
-              artifact-name: "bridge-artifact-flutter-3.44",
-            }
+          # 3.44 bridge 暂时关闭：apply_flutter_3.44_source_patches.sh 的锚点
+          # （common.dart 里的 dialogTheme/backgroundColor）被 UU UI 改造重写掉了，
+          # 脚本状态检测直接失败，而它在矩阵里失败会把整条链路的下游平台全部跳过。
+          # 需要 Windows/macOS arm64 时再按 fork 的主题结构重新生成补丁。
     steps:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
