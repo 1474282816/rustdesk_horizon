@@ -1,5 +1,30 @@
 /build
 /target
+.fvm/
+
+# 本地调试产物，不进仓库
+android_build.log
+cargo_check_output.txt
+cargo_check_utf8.txt
+rustc-ice-*.txt
+*_result.txt
+
+# 本地构建/调试脚本（各人机器路径不同）
+/build_android.ps1
+/build_and_install.ps1
+/build_apk.ps1
+/install_only.ps1
+/install_rust_horizon.ps1
+/create_service.ps1
+/deploy_server.ps1
+/fix_perl.ps1
+/setup_wsl_android.sh
+/wsl_build_android.sh
+/test_amyuni_final.ps1
+/test_amyuni_resolution.ps1
+/test_amyuni_v2.ps1
+/test_enum_displays.ps1
+/test_enum_v3.ps1
 .vscode
 .idea
 .DS_Store
