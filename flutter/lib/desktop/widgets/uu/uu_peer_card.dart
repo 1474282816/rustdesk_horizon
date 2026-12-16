@@ -4,7 +4,8 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/uu_theme.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
-import 'package:flutter_hbb/common/widgets/peer_card.dart' show TagPainter;
+import 'package:flutter_hbb/common/widgets/peer_card.dart'
+    show TagPainter, localPeerIdFuture;
 import 'package:flutter_hbb/desktop/widgets/uu/uu_i18n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -40,6 +41,27 @@ class UuPeerCard extends StatefulWidget {
 
 class _UuPeerCardState extends State<UuPeerCard> {
   bool _hovering = false;
+
+  /// 这张卡片是不是本机。
+  ///
+  /// 本机没有任何「连到自己」的意义，所以不能给连接按钮 —— 但也不能把本机
+  /// 从列表里删掉，用户需要看到自己这台在不在线、叫什么名字。折中做法是
+  /// 把连接按钮换成「本机」标签，菜单里也去掉连接项。
+  bool _isSelf = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveSelf();
+  }
+
+  Future<void> _resolveSelf() async {
+    // localPeerIdFuture() 内部已经有缓存，这里每张卡片调一次不会重复问 FFI
+    final id = await localPeerIdFuture();
+    if (!mounted) return;
+    final self = id.isNotEmpty && id == widget.peer.id;
+    if (self != _isSelf) setState(() => _isSelf = self);
+  }
 
   /// 地址簿标签色条。旧卡片在右上角画一串半圆色块，这里沿用同一个 painter。
   List<Color> get _tagColors => widget.peer.tags
@@ -78,7 +100,8 @@ class _UuPeerCardState extends State<UuPeerCard> {
       onEnter: (_) => setState(() => _hovering = true),
       onExit: (_) => setState(() => _hovering = false),
       child: GestureDetector(
-        onDoubleTap: widget.onConnect,
+        // 本机不响应双击连接
+        onDoubleTap: _isSelf ? null : widget.onConnect,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
           curve: Curves.easeOut,
@@ -189,12 +212,38 @@ class _UuPeerCardState extends State<UuPeerCard> {
             children: [
               _platformChip(p),
               const Spacer(),
-              _connectButton(p),
+              // 本机显示标签，远端显示连接按钮
+              if (_isSelf) _selfDeviceTag(p) else _connectButton(p),
               const SizedBox(width: 2),
               _menuButton(p),
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  /// 「本机」标签，替代连接按钮。
+  ///
+  /// 尺寸和连接按钮对齐（高 24、圆角一致），否则同一行里本机卡片会比
+  /// 其它卡片矮一截，设备墙看起来是歪的。
+  Widget _selfDeviceTag(UuPalette p) {
+    return Container(
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: p.brandLight,
+        borderRadius: UuTheme.borderRadiusButton,
+        border: Border.all(color: p.brandBorder),
+      ),
+      child: Text(
+        uuT('This device', '本机'),
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: p.brand,
+        ),
       ),
     );
   }
@@ -331,11 +380,13 @@ class _UuPeerCardState extends State<UuPeerCard> {
   List<PopupMenuEntry<String>> _menuItems(BuildContext context, UuPalette p) {
     final style = TextStyle(fontSize: 13, color: p.textPrimary);
     return [
-      PopupMenuItem(
-        value: 'connect',
-        height: 34,
-        child: Text(translate('Connect'), style: style),
-      ),
+      // 本机没有「连到自己」的入口
+      if (!_isSelf)
+        PopupMenuItem(
+          value: 'connect',
+          height: 34,
+          child: Text(translate('Connect'), style: style),
+        ),
       PopupMenuItem(
         value: 'copy',
         height: 34,

@@ -79,7 +79,8 @@ class _PeerCardState extends State<_PeerCard>
     return GestureDetector(
         // Web card actions have their own semantics; preserve pointer double-clicks.
         excludeFromSemantics: isWebDesktop,
-        onDoubleTap: peerTabModel.multiSelectionMode
+        // 本机双击也不连接（onTap 里已经有判断，这里补上同一个限制）
+        onDoubleTap: peerTabModel.multiSelectionMode || isSelf
             ? null
             : () => widget.connect(context, peer.id),
         onTap: () {
@@ -1764,6 +1765,9 @@ void connectInPeerTab(BuildContext context, Peer peer, PeerTabIndex tab,
     bool isRDP = false,
     bool isTerminal = false,
     String loginMethod = ''}) async {
+  // 兜底：所有入口（双击、菜单、右键）最终都走这里，本机直接拦掉。
+  // 本机连自己没有意义，真连了也只会弹一个连不上自己的错误。
+  if (peer.id == await localPeerIdFuture()) return;
   var password = '';
   bool isSharedPassword = false;
   if (tab == PeerTabIndex.ab) {
