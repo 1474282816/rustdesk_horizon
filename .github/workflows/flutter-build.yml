@@ -1151,14 +1151,25 @@ jobs:
           // beforeSettings 只管 settings 级别的仓库；Flutter 插件（如 desktop_drop）
           // 在自己的 build.gradle 里另写了 buildscript { repositories { mavenCentral() } }，
           // 那层要单独覆盖，否则解析 AGP 依赖时照样打 Maven Central 拿到 429。
+          def addAliyun = { handler ->
+              handler.maven { url 'https://maven.aliyun.com/repository/google' }
+              handler.maven { url 'https://maven.aliyun.com/repository/central' }
+              handler.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+          }
           beforeProject { project ->
               try {
-                  project.buildscript.repositories.clear()
-                  addMirrors(project.buildscript.repositories)
+                  def bs = project.buildscript.repositories
+                  def old = bs.toList()
+                  bs.clear()
+                  addAliyun(bs)
+                  old.each { bs.add(it) }
               } catch (Exception ignored) { }
               try {
-                  project.repositories.clear()
-                  addMirrors(project.repositories)
+                  def r = project.repositories
+                  def old = r.toList()
+                  r.clear()
+                  addAliyun(r)
+                  old.each { r.add(it) }
               } catch (Exception ignored) { }
           }
           EOF
@@ -1398,14 +1409,25 @@ jobs:
           // beforeSettings 只管 settings 级别的仓库；Flutter 插件（如 desktop_drop）
           // 在自己的 build.gradle 里另写了 buildscript { repositories { mavenCentral() } }，
           // 那层要单独覆盖，否则解析 AGP 依赖时照样打 Maven Central 拿到 429。
+          def addAliyun = { handler ->
+              handler.maven { url 'https://maven.aliyun.com/repository/google' }
+              handler.maven { url 'https://maven.aliyun.com/repository/central' }
+              handler.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+          }
           beforeProject { project ->
               try {
-                  project.buildscript.repositories.clear()
-                  addMirrors(project.buildscript.repositories)
+                  def bs = project.buildscript.repositories
+                  def old = bs.toList()
+                  bs.clear()
+                  addAliyun(bs)
+                  old.each { bs.add(it) }
               } catch (Exception ignored) { }
               try {
-                  project.repositories.clear()
-                  addMirrors(project.repositories)
+                  def r = project.repositories
+                  def old = r.toList()
+                  r.clear()
+                  addAliyun(r)
+                  old.each { r.add(it) }
               } catch (Exception ignored) { }
           }
           EOF
