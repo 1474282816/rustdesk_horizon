@@ -1159,19 +1159,17 @@ jobs:
               handler.maven { url 'https://jitpack.io' }
           }
           beforeProject { project ->
+              // 只动 buildscript 仓库（插件 build.gradle 自己声明的那层，429 就是它触发的）。
+              // 项目级 repositories 不要碰：Flutter 插件的 gradle 脚本会在 app 求值时
+              // 通过 rootProject.allprojects 往所有项目里加 download.flutter.io，
+              // 清空重加会把 flutter_embedding_release 这种引擎包仓库弄丢。
               try {
                   def bs = project.buildscript.repositories
-                  def old = bs.toList()
                   bs.clear()
                   addAliyun(bs)
-                  old.each { bs.add(it) }
-              } catch (Exception ignored) { }
-              try {
-                  def r = project.repositories
-                  def old = r.toList()
-                  r.clear()
-                  addAliyun(r)
-                  old.each { r.add(it) }
+                  bs.mavenCentral()
+                  bs.google()
+                  bs.gradlePluginPortal()
               } catch (Exception ignored) { }
           }
           EOF
@@ -1419,19 +1417,17 @@ jobs:
               handler.maven { url 'https://jitpack.io' }
           }
           beforeProject { project ->
+              // 只动 buildscript 仓库（插件 build.gradle 自己声明的那层，429 就是它触发的）。
+              // 项目级 repositories 不要碰：Flutter 插件的 gradle 脚本会在 app 求值时
+              // 通过 rootProject.allprojects 往所有项目里加 download.flutter.io，
+              // 清空重加会把 flutter_embedding_release 这种引擎包仓库弄丢。
               try {
                   def bs = project.buildscript.repositories
-                  def old = bs.toList()
                   bs.clear()
                   addAliyun(bs)
-                  old.each { bs.add(it) }
-              } catch (Exception ignored) { }
-              try {
-                  def r = project.repositories
-                  def old = r.toList()
-                  r.clear()
-                  addAliyun(r)
-                  old.each { r.add(it) }
+                  bs.mavenCentral()
+                  bs.google()
+                  bs.gradlePluginPortal()
               } catch (Exception ignored) { }
           }
           EOF
