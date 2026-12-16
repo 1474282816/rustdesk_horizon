@@ -29,9 +29,12 @@ allprojects {
         // 国内镜像优先：CI 上 Maven Central 会返回 429
         maven { url 'https://maven.aliyun.com/repository/google' }
         maven { url 'https://maven.aliyun.com/repository/central' }
+        // jitpack 必须在 mavenCentral 前面：XXPermissions 这类包只存在于 jitpack，
+        // 而 CI 上 Maven Central 对不存在的包会回 429 而不是 404，Gradle 直接判死，
+        // 不会继续往后面的仓库找。
+        maven { url 'https://jitpack.io' }
         google()
         mavenCentral()
-        maven { url 'https://jitpack.io' }
     }
 }
 

@@ -1134,6 +1134,7 @@ jobs:
               handler.maven { url 'https://maven.aliyun.com/repository/google' }
               handler.maven { url 'https://maven.aliyun.com/repository/central' }
               handler.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+              handler.maven { url 'https://jitpack.io' }
               handler.mavenCentral()
               handler.google()
               handler.gradlePluginPortal()
@@ -1155,6 +1156,7 @@ jobs:
               handler.maven { url 'https://maven.aliyun.com/repository/google' }
               handler.maven { url 'https://maven.aliyun.com/repository/central' }
               handler.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+              handler.maven { url 'https://jitpack.io' }
           }
           beforeProject { project ->
               try {
@@ -1392,6 +1394,7 @@ jobs:
               handler.maven { url 'https://maven.aliyun.com/repository/google' }
               handler.maven { url 'https://maven.aliyun.com/repository/central' }
               handler.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+              handler.maven { url 'https://jitpack.io' }
               handler.mavenCentral()
               handler.google()
               handler.gradlePluginPortal()
@@ -1413,6 +1416,7 @@ jobs:
               handler.maven { url 'https://maven.aliyun.com/repository/google' }
               handler.maven { url 'https://maven.aliyun.com/repository/central' }
               handler.maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+              handler.maven { url 'https://jitpack.io' }
           }
           beforeProject { project ->
               try {
