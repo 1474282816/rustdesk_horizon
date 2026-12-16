@@ -1,5 +1,17 @@
 # RustDesk Guide
 
+## 仓库状态
+
+本仓库以官方 rustdesk 1.5.5 为底座，在此之上维护超级屏、UU UI 等定制功能。
+
+- **同步上游的完整流程见 [`docs/upstream-sync.md`](docs/upstream-sync.md)** ——
+  改构建链、解上游冲突、发版前都先读它。
+- 底座升级（合并上游新版本）是独立的工程任务，不要和功能开发混在一个提交里。
+- 版本号有三处必须同步：`Cargo.toml`、`flutter/pubspec.yaml`、`Cargo.lock`
+  （最后一项跑 `cargo check` 自动更新，不要手改）。
+- 本地验证必须额外跑一次带 drm 的检查，否则 Linux 专属模块不会被编译：
+  `cargo check --offline --features flutter,drm,drm-wake`
+
 ## Project Layout
 
 ### Directory Structure
