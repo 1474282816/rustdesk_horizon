@@ -2545,6 +2545,8 @@ pub(super) fn get_capturer_info(
         privacy_mode_id: 0,
         _capturer_privacy_mode_id: 0,
         capturer: Box::new(capturer),
+        // DRM 采集的是物理 connector（虚拟显示器走 IDD/EVDI 那条路），这里恒为 false。
+        is_virtual_display: false,
     })
 }
 
