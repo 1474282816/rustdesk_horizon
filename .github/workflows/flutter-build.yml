@@ -528,7 +528,9 @@ jobs:
     if: ${{ inputs.upload-artifact && (inputs.platforms == 'all' || contains(inputs.platforms, 'ios')) }}
     name: build fulldesk ios ipa
     runs-on: ${{ matrix.job.os }}
-    needs: [generate-bridge]
+    # iOS 和 macOS 都用 macos-latest runner；两个同时排队时，GitHub 只会分到一个，
+    # 另一个等 15 分钟就被自动取消。串到 macOS 之后跑。
+    needs: [generate-bridge, build-for-macOS]
     strategy:
       fail-fast: false
       matrix:
@@ -1579,6 +1581,23 @@ jobs:
           name: bridge-artifact
           path: ./
 
+      # 容器里的 meson 太老，编译不了 libdrmtap；在宿主机上按 build.py 里的 pin 编好，
+      # 通过 DRMTAP_PREBUILT_DIR 交给容器。
+      - name: Build libdrmtap
+        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          sudo apt-get install -y meson ninja-build pkg-config \
+            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
+          python3 - <<'PY'
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location("b", "build.py")
+          b = importlib.util.module_from_spec(spec)
+          sys.argv = ["build.py"]
+          spec.loader.exec_module(b)
+          print(f"::notice::built {b.build_libdrmtap_so()}")
+          PY
+        shell: bash
+
       - uses: rustdesk-org/run-on-arch-action@amd64-support
         name: Build fulldesk
         id: vcpkg
@@ -1655,13 +1674,14 @@ jobs:
             # start build
             pushd /workspace
             export VCPKG_ROOT=/opt/artifacts/vcpkg
+            export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
             if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
               export JOBS="--jobs 3"
             else
               export JOBS=""
             fi
             echo $JOBS
-            cargo build --lib $JOBS --features hwcodec,flutter,unix-file-copy-paste --release
+            cargo build --lib $JOBS --features hwcodec,flutter,unix-file-copy-paste,drm,drm-wake --release
             rm -rf target/release/deps target/release/build
             rm -rf ~/.cargo
 
@@ -1718,10 +1738,7 @@ jobs:
             pushd /workspace
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
-            # fork 的 build.py 默认开 drm 并断言包里必须有 libdrmtap.so，但 1.5.5 的 CI
-            # 不构建 libdrmtap（它只在 fork 自己的 deb 配方里）。drm 只是可选的 KMS 采集
-            # 后端，超屏走的是虚拟显示器 + PipeWire/X11 路径，这里显式关掉。
-            python3 ./build.py --flutter --skip-cargo --no-drm
+            python3 ./build.py --flutter --skip-cargo
             for name in rustdesk*??.deb; do
               mv "$name" "fulldesk-${{ env.VERSION }}-${{ matrix.job.arch }}.deb"
             done
