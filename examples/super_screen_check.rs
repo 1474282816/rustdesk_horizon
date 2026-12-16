@@ -2,8 +2,12 @@
 //   plug_in_monitor(1, 2560x1440)  ->  扩展桌面  ->  找到设备名
 // 用法（管理员）：cargo run --example super_screen_check -- 2560 1440
 use librustdesk::virtual_display_manager;
+
+// 只有 Windows 才需要枚举显示器；不加 cfg 会让 Linux CI 编 example 时找不到 winapi
+#[cfg(windows)]
 use std::collections::HashSet;
 
+#[cfg(windows)]
 fn active_displays() -> HashSet<String> {
     // 用和 RustDesk 内部一致的口径：只算 ACTIVE 且有有效模式的显示器
     use winapi::um::wingdi::{
