@@ -873,8 +873,13 @@ jobs:
       - name: Rename fulldesk
         if: env.UPLOAD_ARTIFACT == 'true'
         run: |
+          # 未签名的 dmg 已经叫 fulldesk-<ver>-<arch>.dmg，再拼一次 arch 会变成
+          # fulldesk-1.0.25-aarch64-aarch64.dmg，和客户端下载文件名对不上。
           for name in fulldesk*??.dmg; do
-              mv "$name" "${name%%.dmg}-${{ matrix.job.arch }}.dmg"
+              case "$name" in
+                  *-${{ matrix.job.arch }}.dmg) ;;
+                  *) mv "$name" "${name%%.dmg}-${{ matrix.job.arch }}.dmg" ;;
+              esac
           done
 
       - name: Publish DMG package

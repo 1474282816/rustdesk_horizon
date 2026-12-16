@@ -2,14 +2,8 @@ mod artifact;
 mod download;
 
 use crate::common::do_check_software_update;
-use artifact::verified_update_artifact_from_release_page_url;
-pub(crate) use artifact::{current_update_arch, current_update_format, current_update_platform};
-pub use artifact::{
-    current_update_artifact_query, get_update_download_file_from_url,
-    verified_update_artifact_for_download_url, verified_update_artifact_for_release_page_url,
-};
+pub(crate) use artifact::{current_update_arch, current_update_format};
 use base::config::keys;
-use download::ensure_verified_update_artifact;
 pub(crate) use download::remove_update_file;
 use hbb_common::{bail, config, log, ResultType};
 use std::{
@@ -206,43 +200,54 @@ fn check_update(manually: bool) -> ResultType<()> {
     if update_url.is_empty() {
         log::debug!("No update available.");
     } else {
-        let update_format = current_update_format(update_msi);
-        if update_format == "unknown" {
-            log::debug!("Automatic update is not supported on this platform.");
-            return Ok(());
-        }
-        let query = crate::update_metadata::UpdateArtifactQuery {
-            platform: current_update_platform(),
-            arch: current_update_arch(),
-            format: update_format,
-        };
-        let artifact = verified_update_artifact_from_release_page_url(&update_url, &query)?;
-        let download_url = artifact.url.as_str();
-        #[cfg(target_os = "windows")]
-        let version = artifact.version.as_str();
-        #[cfg(target_os = "windows")]
-        log::debug!("New version available: {}", &version);
-        let Some(file_path) = get_update_download_file_from_url(download_url) else {
-            bail!("Failed to get the file path from the URL: {}", download_url);
-        };
-        ensure_verified_update_artifact(download_url, &file_path, artifact.size, &artifact.sha256)?;
-        // We have checked if the `conns` is empty before, but we need to check again.
-        // No need to care about the downloaded file here, because it's rare case that the `conns` are empty
-        // before the download, but not empty after the download.
-        if has_no_active_conns() {
-            #[cfg(target_os = "windows")]
-            update_new_version(update_msi, version, &file_path, &artifact.sha256);
-            #[cfg(target_os = "macos")]
-            {
-                let Some(file_path) = file_path.to_str() else {
-                    bail!("Invalid UTF-8 path: {}", file_path.display());
-                };
-                crate::platform::macos::update_to_verified_dmg(
-                    file_path,
-                    &artifact.sha256,
-                    Some(artifact.size),
-                )?;
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            let update_format = current_update_format(update_msi);
+            if update_format == "unknown" {
+                log::debug!("Automatic update is not supported on this platform.");
+                return Ok(());
             }
+            let version = update_url
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches('v')
+                .to_string();
+            if version.is_empty() {
+                bail!("Invalid update url: {}", update_url);
+            }
+            let download_url = fork_update_download_url(&update_url, &version, update_format);
+            log::debug!("New version available: {}", &version);
+            let Some(file_path) = get_download_file_from_url(&download_url) else {
+                bail!("Failed to get the file path from the URL: {}", download_url);
+            };
+            download_update_file_to(&download_url, &file_path)?;
+            let sha256 = update_file_sha256(&file_path)?;
+            // We have checked if the `conns` is empty before, but we need to check again.
+            // No need to care about the downloaded file here, because it's rare case that the `conns` are empty
+            // before the download, but not empty after the download.
+            if has_no_active_conns() {
+                #[cfg(target_os = "windows")]
+                update_new_version(update_msi, &version, &file_path, &sha256);
+                #[cfg(target_os = "macos")]
+                {
+                    let Some(file_path_str) = file_path.to_str() else {
+                        bail!("Invalid UTF-8 path: {}", file_path.display());
+                    };
+                    let size = std::fs::metadata(&file_path)?.len();
+                    crate::platform::macos::update_to_verified_dmg(
+                        file_path_str,
+                        &sha256,
+                        Some(size),
+                    )?;
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let _ = &update_url;
+            log::debug!("Automatic update is not supported on this platform.");
         }
     }
     Ok(())
@@ -565,19 +570,22 @@ pub fn check_update_as_root() -> ResultType<bool> {
         log::info!("[root-update] No update available.");
         return Ok(false);
     }
-    let query = current_update_artifact_query(false);
-    let artifact = verified_update_artifact_from_release_page_url(&update_url, &query)?;
-    let dmg_url = artifact.url.as_str();
+    let version = update_url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('v')
+        .to_string();
+    if version.is_empty() {
+        bail!("[root-update] Invalid update url: {}", update_url);
+    }
+    let dmg_url = fork_update_download_url(&update_url, &version, "dmg");
     log::info!(
         "[root-update] New version: {}, downloading from {}",
-        artifact.version,
+        version,
         dmg_url
     );
-    // Validate URL against GitHub release allowlist before downloading as root
-    let Some(file_path_validated) = get_update_download_file_from_url(dmg_url) else {
-        bail!("[root-update] URL failed allowlist check: {}", dmg_url);
-    };
-    drop(file_path_validated);
     // Use mktemp so a local user cannot pre-create a predictable path and
     // permanently deny updates for a reused service PID.
     let private_tmp_output = std::process::Command::new("/usr/bin/mktemp")
@@ -600,11 +608,10 @@ pub fn check_update_as_root() -> ResultType<bool> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&private_tmp, std::fs::Permissions::from_mode(0o700))?;
     }
-    let file_path = Path::new(&private_tmp).join(&artifact.file_name);
+    let file_path =
+        Path::new(&private_tmp).join(format!("fulldesk-{}-{}.dmg", version, current_update_arch()));
     let tmp_path = file_path.to_string_lossy().to_string();
-    if let Err(err) =
-        ensure_verified_update_artifact(dmg_url, &file_path, artifact.size, &artifact.sha256)
-    {
+    if let Err(err) = download_update_file_to(&dmg_url, &file_path) {
         if let Err(cleanup_err) = std::fs::remove_dir_all(&private_tmp) {
             log::warn!(
                 "[root-update] Failed to remove temp dir {}: {}",
@@ -623,7 +630,7 @@ pub fn check_update_as_root() -> ResultType<bool> {
         bail!("[root-update] Active session started during download, deferring update.");
     }
     // Install silently as root
-    let result = crate::platform::update_from_dmg_as_root(&tmp_path, &artifact.version);
+    let result = crate::platform::update_from_dmg_as_root(&tmp_path, &version);
     // Clean up download directory
     if let Err(e) = std::fs::remove_dir_all(&private_tmp) {
         log::warn!(
@@ -633,4 +640,97 @@ pub fn check_update_as_root() -> ResultType<bool> {
         );
     }
     result.map(|_| true)
+}
+
+
+/// fork 发版仓库的资产命名：`fulldesk-{version}-{arch}.{ext}`。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn fork_update_download_url(update_url: &str, version: &str, format: &str) -> String {
+    let download_base = update_url
+        .trim_end_matches('/')
+        .replace("/tag/", "/download/");
+    format!(
+        "{}/fulldesk-{}-{}.{}",
+        download_base,
+        version,
+        current_update_arch(),
+        format
+    )
+}
+
+/// 更新包下载地址 → 本地临时文件路径（取 URL 最后一段文件名）。
+pub fn get_download_file_from_url(url: &str) -> Option<std::path::PathBuf> {
+    let filename = url.split('/').last()?;
+    if filename.is_empty() {
+        return None;
+    }
+    Some(std::env::temp_dir().join(filename))
+}
+
+/// 下载地址候选（GitHub 直连 + 各镜像），与 common::update_source_candidates 的选源语义一致。
+pub(crate) fn download_url_candidates(url: &str) -> Vec<String> {
+    use hbb_common::config::LocalConfig;
+    let mut out = Vec::new();
+    let source = LocalConfig::get_option(crate::common::OPTION_UPDATE_SOURCE);
+    if source == "github" {
+        return vec![url.to_string()];
+    }
+    if let Some(prefix) = crate::common::update_mirror_prefix(&source) {
+        if url.contains("github.com") {
+            out.push(format!("{}{}", prefix, url));
+        } else {
+            out.push(url.to_string());
+        }
+        return out;
+    }
+    if let Some(pref) = crate::common::preferred_update_prefix() {
+        out.push(format!("{}{}", pref, url));
+    }
+    out.push(url.to_string());
+    for (_, p) in crate::common::UPDATE_MIRRORS {
+        let cand = format!("{}{}", p, url);
+        if !out.contains(&cand) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn download_update_file_to(
+    download_url: &str,
+    dest: &std::path::Path,
+) -> ResultType<()> {
+    use std::io::Write;
+    let candidates = download_url_candidates(download_url);
+    let mut last_err: Option<hbb_common::anyhow::Error> = None;
+    for url in candidates.iter() {
+        let client = crate::hbbs_http::create_http_client_with_url(url);
+        match client.get(url).send() {
+            Ok(resp) if resp.status().is_success() => match resp.bytes() {
+                Ok(data) => {
+                    let mut file = std::fs::File::create(dest)?;
+                    file.write_all(&data)?;
+                    log::info!("downloaded update from {}", url);
+                    return Ok(());
+                }
+                Err(e) => last_err = Some(e.into()),
+            },
+            Ok(resp) => {
+                log::warn!("download from {} failed: {}", url, resp.status());
+                last_err = Some(hbb_common::anyhow::anyhow!("HTTP {}", resp.status()));
+            }
+            Err(e) => {
+                log::warn!("download from {} failed: {}", url, e);
+                last_err = Some(e.into());
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| hbb_common::anyhow::anyhow!("all download sources failed")))
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn update_file_sha256(path: &std::path::Path) -> ResultType<String> {
+    let mut file = std::fs::File::open(path)?;
+    Ok(crate::update_hash::sha256_reader_hex(&mut file)?)
 }

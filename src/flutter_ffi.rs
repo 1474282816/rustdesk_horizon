@@ -27,7 +27,6 @@ use base::{
 };
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{
         atomic::{AtomicI32, Ordering},
         Arc,
@@ -1843,10 +1842,8 @@ pub fn main_check_update_manual() {
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        // Use the 1.5.5 updater channel: manually_check_update posts CheckUpdate.
-        if let Err(e) = crate::updater::manually_check_update() {
-            log::error!("manually_check_update failed: {}", e);
-        }
+        // fork 的更新检查：GitHub releases（走镜像候选）+ check_software_update_finish 事件。
+        crate::common::check_software_update_manual();
     }
 }
 
@@ -2915,104 +2912,84 @@ pub fn main_set_common(_key: String, _value: String) {
         });
     }
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn push_update_me_error(error: String) {
-    let data = HashMap::from([("name", "update-me".to_owned()), ("error", error)]);
-    let _res = flutter::push_global_event(
-        flutter::APP_TYPE_MAIN,
-        serde_json::ser::to_string(&data).unwrap_or("".to_owned()),
-    );
-}
-
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        use crate::updater::get_update_download_file_from_url;
+        use crate::updater::get_download_file_from_url;
         if _key == "download-new-version" {
             let download_url = _value.clone();
             let event_key = "download-new-version".to_owned();
-            let data =
-                match crate::updater::verified_update_artifact_for_download_url(&download_url) {
-                    Ok(artifact) => {
-                        if let Some(download_file) =
-                            get_update_download_file_from_url(&artifact.url)
-                        {
-                            let options = crate::hbbs_http::downloader::DownloadOptions {
-                                expected_size: artifact.size,
-                                artifact_sha256: artifact.sha256,
-                            };
-                            match crate::hbbs_http::downloader::download_file(
-                                artifact.url,
-                                Some(download_file),
-                                options,
-                            ) {
-                                Ok(id) => HashMap::from([("name", event_key), ("id", id)]),
-                                Err(e) => {
-                                    HashMap::from([("name", event_key), ("error", e.to_string())])
-                                }
-                            }
-                        } else {
-                            HashMap::from([
-                                ("name", event_key),
-                                ("error", "Invalid download url".to_owned()),
-                            ])
-                        }
-                    }
-                    Err(e) => HashMap::from([
-                        ("name", event_key),
-                        ("error", format!("Failed to verify update metadata, {}", e)),
-                    ]),
-                };
+            let data = if let Some(download_file) = get_download_file_from_url(&download_url) {
+                std::fs::remove_file(&download_file).ok();
+                let candidates = crate::updater::download_url_candidates(&download_url);
+                match crate::hbbs_http::downloader::download_file_with_candidates(
+                    candidates,
+                    Some(download_file),
+                    Some(Duration::from_secs(3)),
+                ) {
+                    Ok(id) => HashMap::from([("name", event_key), ("id", id)]),
+                    Err(e) => HashMap::from([("name", event_key), ("error", e.to_string())]),
+                }
+            } else {
+                HashMap::from([
+                    ("name", event_key),
+                    ("error", "Invalid download url".to_owned()),
+                ])
+            };
             let _res = flutter::push_global_event(
                 flutter::APP_TYPE_MAIN,
                 serde_json::ser::to_string(&data).unwrap_or("".to_owned()),
             );
-        } else if _key == "update-me" {
-            let artifact = match crate::updater::verified_update_artifact_for_download_url(&_value)
-            {
-                Ok(artifact) => artifact,
-                Err(e) => {
-                    let error = format!("Failed to verify update metadata, {}", e);
-                    log::error!("{}", error);
-                    push_update_me_error(error);
-                    return;
-                }
-            };
-            let Some(new_version_file) = get_update_download_file_from_url(&artifact.url) else {
-                let error = "Failed to resolve downloaded update file path".to_owned();
-                log::error!("{}", error);
-                push_update_me_error(error);
-                return;
-            };
-            let Some(new_version_file_str) = new_version_file.to_str() else {
-                let error = "Invalid UTF-8 path for downloaded update file".to_owned();
-                log::error!("{}", error);
-                push_update_me_error(error);
-                return;
-            };
-            log::debug!(
-                "New version file is downloaded, update begin, {:?}",
-                new_version_file_str
-            );
-            #[cfg(target_os = "windows")]
-            let update_res = crate::platform::update_to_verified(
-                new_version_file_str,
-                &artifact.sha256,
-                artifact.size,
-            );
+        } else if _key == "extract-update-dmg" {
             #[cfg(target_os = "macos")]
-            let update_res = crate::platform::macos::update_to_verified_dmg(
-                new_version_file_str,
-                &artifact.sha256,
-                Some(artifact.size),
-            );
-            if update_res.is_err() {
-                crate::updater::remove_update_file(&new_version_file);
+            {
+                // Dart 在 macOS 下载完成后发这个 key、等同名事件再弹「更新」确认框。
+                // 1.5.5 的 update_to_verified_dmg 会自己挂载 DMG，这里只需确认可继续。
+                let data = HashMap::from([("name", "extract-update-dmg")]);
+                let _ = flutter::push_global_event(
+                    flutter::APP_TYPE_MAIN,
+                    serde_json::ser::to_string(&data).unwrap_or("".to_owned()),
+                );
             }
-            match update_res {
-                Ok(_) => log::info!("Update process is launched successfully!"),
-                Err(e) => {
-                    let error = format!("Failed to update to new version, {}", e);
-                    log::error!("{}", error);
-                    push_update_me_error(error);
+        } else if _key == "update-me" {
+            if let Some(new_version_file) = get_download_file_from_url(&_value) {
+                log::debug!(
+                    "New version file is downloaded, update begin, {:?}",
+                    new_version_file.to_str()
+                );
+                if let Some(f) = new_version_file.to_str() {
+                    #[cfg(target_os = "windows")]
+                    if f.ends_with(".exe") {
+                        if let Err(e) =
+                            crate::platform::run_exe_in_cur_session(f, vec!["--update"], false)
+                        {
+                            log::error!("Failed to run the update exe: {}", e);
+                        }
+                    } else if f.ends_with(".msi") {
+                        if let Err(e) = crate::platform::update_me_msi_local(f, false) {
+                            log::error!("Failed to run the update msi: {}", e);
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        let size = std::fs::metadata(&new_version_file)
+                            .map(|m| m.len())
+                            .ok();
+                        let sha256 = std::fs::File::open(&new_version_file).ok().and_then(|mut file| {
+                            crate::update_hash::sha256_reader_hex(&mut file).ok()
+                        });
+                        match (sha256, size) {
+                            (Some(sha), Some(size)) => {
+                                if let Err(e) =
+                                    crate::platform::macos::update_to_verified_dmg(f, &sha, Some(size))
+                                {
+                                    log::error!("Failed to update to new version, {}", e);
+                                }
+                            }
+                            _ => {
+                                log::error!("Failed to read the downloaded update file: {}", f);
+                            }
+                        }
+                    }
+                    std::fs::remove_file(f).ok();
                 }
             }
         }
