@@ -643,6 +643,11 @@ def assert_so_satisfies_the_runtime_abi_gate(so_path):
           f'(major {major}, {floor[0]}.{floor[1]} up to minor {minor})')
 
 
+# deb 暂存目录。build_flutter_deb 会 chdir 到 flutter/，所以这里用绝对路径，
+# 让 stage/assert 与暂存步骤指向同一个目录（之前改成 /tmp 后忘了同步这两个函数）。
+DEB_STAGE_DIR = '/tmp/tmpdeb-rustdesk'
+
+
 def stage_libdrmtap_into_deb(so_path):
     # Put the built libdrmtap object plus its soname symlink into the staged deb. Only the soname
     # symlink is needed: libdrmtap is resolved by ABSOLUTE path (/usr/lib/rustdesk/libdrmtap.so.0) at
@@ -652,11 +657,11 @@ def stage_libdrmtap_into_deb(so_path):
     # and no ldconfig trigger are shipped, so the stock postinst is used unchanged.
     assert_so_satisfies_the_runtime_abi_gate(so_path)
     so_basename = os.path.basename(so_path)
-    system2('mkdir -p tmpdeb/usr/lib/rustdesk')
+    system2(f'mkdir -p {DEB_STAGE_DIR}/usr/lib/rustdesk')
     # Quoted: so_path comes from the repo root or from DRMTAP_PREBUILT_DIR, either of which can
     # contain a space, and an unquoted interpolation would split the argument and fail obscurely.
-    system2(f'cp "{so_path}" tmpdeb/usr/lib/rustdesk/')
-    system2(f'ln -sf "{so_basename}" tmpdeb/usr/lib/rustdesk/libdrmtap.so.0')
+    system2(f'cp "{so_path}" {DEB_STAGE_DIR}/usr/lib/rustdesk/')
+    system2(f'ln -sf "{so_basename}" {DEB_STAGE_DIR}/usr/lib/rustdesk/libdrmtap.so.0')
 
 
 def build_flutter_deb(version, features):
@@ -666,7 +671,7 @@ def build_flutter_deb(version, features):
     os.chdir('flutter')
     system2('flutter build linux --release')
     # Build deb in /tmp to avoid NTFS permission issues with dpkg-deb
-    tmpdeb = '/tmp/tmpdeb-rustdesk'
+    tmpdeb = DEB_STAGE_DIR
     system2(f'/bin/rm -rf {tmpdeb}')
     system2(f'mkdir -p {tmpdeb}/usr/bin/')
     system2(f'mkdir -p {tmpdeb}/usr/share/rustdesk')
@@ -678,14 +683,14 @@ def build_flutter_deb(version, features):
     system2(f'mkdir -p {tmpdeb}/usr/share/applications/')
     system2(f'mkdir -p {tmpdeb}/usr/share/polkit-1/actions')
     system2(f'rm {tmpdeb}/usr/bin/rustdesk || true')
-    system2('mkdir -p tmpdeb/usr/bin/')
-    system2('mkdir -p tmpdeb/usr/share/rustdesk')
-    system2('mkdir -p tmpdeb/usr/share/rustdesk/files/systemd/')
-    system2('mkdir -p tmpdeb/usr/share/icons/hicolor/256x256/apps/')
-    system2('mkdir -p tmpdeb/usr/share/icons/hicolor/scalable/apps/')
-    system2('mkdir -p tmpdeb/usr/share/applications/')
-    system2('mkdir -p tmpdeb/usr/share/polkit-1/actions')
-    system2('rm tmpdeb/usr/bin/rustdesk || true')
+    system2(f'mkdir -p {tmpdeb}/usr/bin/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/rustdesk')
+    system2(f'mkdir -p {tmpdeb}/usr/share/rustdesk/files/systemd/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/icons/hicolor/256x256/apps/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/icons/hicolor/scalable/apps/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/applications/')
+    system2(f'mkdir -p {tmpdeb}/usr/share/polkit-1/actions')
+    system2(f'rm {tmpdeb}/usr/bin/rustdesk || true')
     system2(
         f'cp -r {flutter_build_dir}/* {tmpdeb}/usr/share/rustdesk/')
     system2(
@@ -764,8 +769,8 @@ def assert_staged_binary_is_drm():
     drmtap_dl.rs, present only when the feature is compiled in -- assert what was produced, not
     what was asked for.
     """
-    binaries = [p for p in glob.glob('tmpdeb/usr/share/rustdesk/lib/librustdesk.so')
-                + glob.glob('tmpdeb/usr/share/rustdesk/rustdesk') if os.path.isfile(p)]
+    binaries = [p for p in glob.glob(f'{DEB_STAGE_DIR}/usr/share/rustdesk/lib/librustdesk.so')
+                + glob.glob(f'{DEB_STAGE_DIR}/usr/share/rustdesk/rustdesk') if os.path.isfile(p)]
     if not any(_carries_drmtap_marker(p) for p in binaries):
         raise Exception(
             f'the build enabled drm but the staged bundle does not look like a drm build (no '
