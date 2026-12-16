@@ -650,7 +650,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Update client clipboard", ""),
         ("Untagged", ""),
         ("new-version-of-{}-tip", ""),
-        ("Accessible devices", ""),
+        ("My devices", "Os meus dispositivos"),
         ("upgrade_remote_rustdesk_client_to_{}_tip", ""),
         ("d3d_render_tip", ""),
         ("Use D3D rendering", ""),

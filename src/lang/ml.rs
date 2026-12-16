@@ -632,7 +632,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Update client clipboard", "ക്ലയന്റ് ക്ലിപ്പ്ബോർഡ് പുതുക്കുക"),
         ("Untagged", "ടാഗ് ചെയ്യാത്തവ"),
         ("new-version-of-{}-tip", "{} പുതിയ പതിപ്പ് ലഭ്യമാണ്"),
-        ("Accessible devices", "ലഭ്യമായ ഉപകരണങ്ങൾ"),
+        ("My devices", "എന്റെ ഉപകരണങ്ങൾ"),
         ("upgrade_remote_rustdesk_client_to_{}_tip", "റിമോട്ട് പതിപ്പ് {} ലേക്ക് മാറ്റുക"),
         ("d3d_render_tip", "D3D റെൻഡറിംഗ് ഉപയോഗിക്കുക"),
         ("Use D3D rendering", "D3D റെൻഡറിംഗ് ഉപയോഗിക്കുക"),

@@ -632,7 +632,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Update client clipboard", "به‌روزرسانی کلیپ‌بورد کلاینت"),
         ("Untagged", "بدون برچسب"),
         ("new-version-of-{}-tip", "نسخه جدید {} در دسترس است"),
-        ("Accessible devices", "دستگاه‌های در دسترس"),
+        ("My devices", "دستگاه‌های من"),
         ("upgrade_remote_rustdesk_client_to_{}_tip", "لطفاً RustDesk را به نسخه {} یا جدیدتر در سمت راه دور ارتقا دهید"),
         ("d3d_render_tip", "فعال‌سازی رندر D3D برای عملکرد بهتر"),
         ("Use D3D rendering", "استفاده از رندر D3D"),

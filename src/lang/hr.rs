@@ -632,7 +632,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Update client clipboard", "Ažuriraj međuspremnik klijenta"),
         ("Untagged", "Bez oznake"),
         ("new-version-of-{}-tip", "Dostupna je nova verzija {}"),
-        ("Accessible devices", "Dostupni uređaji"),
+        ("My devices", "Moji uređaji"),
         ("upgrade_remote_rustdesk_client_to_{}_tip", "Molimo ažurirajte RustDesk klijent na verziju {} ili noviju na udaljenoj strani!"),
         ("d3d_render_tip", "Kada je omogućeno D3D renderiranje, na nekim računalima zaslon daljinskog upravljanja može biti crn."),
         ("Use D3D rendering", "Koristi D3D renderiranje"),

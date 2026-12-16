@@ -28,7 +28,7 @@ class PeerTabModel with ChangeNotifier {
     'Favorites',
     'Discovered',
     'Address book',
-    'Accessible devices',
+    'My devices',
   ];
   static const List<IconData> icons = [
     Icons.access_time_filled,
@@ -52,8 +52,20 @@ class PeerTabModel with ChangeNotifier {
         }
         return list;
       }();
-  final List<int> orders =
-      List.generate(maxTabCount, (index) => index, growable: false);
+  /// 面板显示顺序。默认把「我的设备」提到第一位，其余按原顺序跟在后面。
+  ///
+  /// 这里必须写字面量：`PeerTabIndex.group.index` 在常量表达式里不能用。
+  final List<int> orders = List.of(_kDefaultOrders);
+  static const List<int> _kDefaultOrders = [4, 0, 1, 2, 3];
+
+  /// 旧版本写进本地配置的默认顺序（0,1,2,3,4），用来判断用户有没有手动排过
+  static const List<int> _kLegacyDefaultOrders = [0, 1, 2, 3, 4];
+
+  /// 默认选中的面板：我的设备（PeerTabIndex.group）
+  static const int _kDefaultTab = 4;
+
+  /// 旧版本默认选中的面板（最近访问过），用于判断用户有没有主动切过
+  static const int _kLegacyDefaultTab = 0;
   List<int> get visibleEnabledOrderedIndexs =>
       orders.where((e) => isVisibleEnabled[e]).toList();
   List<Peer> _selectedPeers = List.empty(growable: true);
@@ -108,13 +120,32 @@ class PeerTabModel with ChangeNotifier {
     } catch (e) {
       debugPrint("failed to get peer tab order list: $e");
     }
+    // 老版本存下来的顺序就是 0,1,2,3,4，等于用户从没手动排过。
+    // 这种情况换成新默认（我的设备在前），已经自定义过顺序的用户不动。
+    if (_listEquals(orders, _kLegacyDefaultOrders)) {
+      orders.setAll(0, _kDefaultOrders);
+    }
     // init currentTab
-    _currentTab =
-        int.tryParse(bind.getLocalFlutterOption(k: kOptionPeerTabIndex)) ?? 0;
+    final storedTab =
+        int.tryParse(bind.getLocalFlutterOption(k: kOptionPeerTabIndex));
+    _currentTab = storedTab ?? _kDefaultTab;
+    // 同理：老版本默认落在「最近访问过」，说明用户没主动选过面板。
+    // 这时改默认选中「我的设备」；用户自己点过的面板保持不动。
+    if (storedTab == null || storedTab == _kLegacyDefaultTab) {
+      _currentTab = _kDefaultTab;
+    }
     if (_currentTab < 0 || _currentTab >= maxTabCount) {
-      _currentTab = 0;
+      _currentTab = _kDefaultTab;
     }
     _trySetCurrentTabToFirstVisibleEnabled();
+  }
+
+  static bool _listEquals(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   setCurrentTab(int index) {

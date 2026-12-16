@@ -632,7 +632,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Update client clipboard", "Atnaujinti kliento iškarpinę"),
         ("Untagged", "Be žymų"),
         ("new-version-of-{}-tip", "Yra nauja {} versija"),
-        ("Accessible devices", "Pasiekiami įrenginiai"),
+        ("My devices", "Mano įrenginiai"),
         ("upgrade_remote_rustdesk_client_to_{}_tip", "Prašome atnaujinti nuotolinės pusės RustDesk klientą į {} ar naujesnę versiją!"),
         ("d3d_render_tip", "Kai įgalintas D3D atvaizdavimas, kai kuriuose įrenginiuose nuotolinio valdymo ekranas gali būti juodas."),
         ("Use D3D rendering", "Naudoti D3D atvaizdavimą"),

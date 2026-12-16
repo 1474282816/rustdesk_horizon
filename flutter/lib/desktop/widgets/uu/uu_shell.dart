@@ -48,12 +48,14 @@ class _UuShellState extends State<UuShell> {
     _navIndex = gFFI.peerTabModel.currentTab;
   }
 
-  /// 首页导航项：只在 PeerTabModel 启用的面板里生成
+  /// 首页导航项：按 PeerTabModel.orders 排好的顺序生成，只保留启用的面板。
+  ///
+  /// 不能用 0..maxTabCount 直接遍历 —— orders 才是用户看到的顺序，
+  /// 「我的设备」默认就排在第一位。
   List<UuNavItem> _homeNavItems() {
     final model = gFFI.peerTabModel;
     final items = <UuNavItem>[];
-    for (var i = 0; i < PeerTabModel.maxTabCount; i++) {
-      if (i >= model.isEnabled.length || !model.isEnabled[i]) continue;
+    for (final i in model.visibleEnabledOrderedIndexs) {
       items.add(UuNavItem(
         icon: model.tabIcon(i),
         label: model.tabTooltip(i),
@@ -125,6 +127,8 @@ class _UuShellState extends State<UuShell> {
   void _onHomeNav(int index) {
     setState(() => _navIndex = index);
     gFFI.peerTabModel.setCurrentTab(index);
+    // 和旧 tab 栏保持一致：记住用户选的页签，下次启动回到这里
+    bind.setLocalFlutterOption(k: kOptionPeerTabIndex, v: index.toString());
     widget.controller.jumpToByKey(kTabLabelHomePage);
   }
 
