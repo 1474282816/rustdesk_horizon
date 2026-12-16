@@ -3,6 +3,9 @@ mod download;
 
 use crate::common::do_check_software_update;
 pub(crate) use artifact::{current_update_arch, current_update_format};
+// manual_update.rs（macOS 的 --update-dmg 命令行路径）还在用 1.5.5 的签名 metadata 查询，
+// 这里保留导出，避免那条 CLI 路径编不过。GUI 的更新走 fork 自己的 fulldesk-* 命名。
+pub(crate) use artifact::current_update_artifact_query;
 use base::config::keys;
 pub(crate) use download::remove_update_file;
 use hbb_common::{bail, config, log, ResultType};
