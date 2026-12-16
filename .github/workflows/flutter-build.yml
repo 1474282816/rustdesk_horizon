@@ -1148,6 +1148,19 @@ jobs:
                   addMirrors(settings.pluginManagement.repositories)
               } catch (Exception ignored) { }
           }
+          // beforeSettings 只管 settings 级别的仓库；Flutter 插件（如 desktop_drop）
+          // 在自己的 build.gradle 里另写了 buildscript { repositories { mavenCentral() } }，
+          // 那层要单独覆盖，否则解析 AGP 依赖时照样打 Maven Central 拿到 429。
+          beforeProject { project ->
+              try {
+                  project.buildscript.repositories.clear()
+                  addMirrors(project.buildscript.repositories)
+              } catch (Exception ignored) { }
+              try {
+                  project.repositories.clear()
+                  addMirrors(project.repositories)
+              } catch (Exception ignored) { }
+          }
           EOF
           # Increase Gradle JVM memory for CI builds
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
@@ -1380,6 +1393,19 @@ jobs:
               } catch (Exception ignored) { }
               try {
                   addMirrors(settings.pluginManagement.repositories)
+              } catch (Exception ignored) { }
+          }
+          // beforeSettings 只管 settings 级别的仓库；Flutter 插件（如 desktop_drop）
+          // 在自己的 build.gradle 里另写了 buildscript { repositories { mavenCentral() } }，
+          // 那层要单独覆盖，否则解析 AGP 依赖时照样打 Maven Central 拿到 429。
+          beforeProject { project ->
+              try {
+                  project.buildscript.repositories.clear()
+                  addMirrors(project.buildscript.repositories)
+              } catch (Exception ignored) { }
+              try {
+                  project.repositories.clear()
+                  addMirrors(project.repositories)
               } catch (Exception ignored) { }
           }
           EOF
